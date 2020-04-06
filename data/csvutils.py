@@ -442,10 +442,18 @@ class CSVFileHandler(ProcInfo):
         self._loaded = True
         return self
 
-    def show_headers(self):
+    def show_headers(self, headers_like):
+        headers_like = headers_like.lower() if headers_like else headers_like
         print("Headers:")
-        for header in self._header_row:
-            print(f"{self._hdrs2idx[header]:3d}: {header}")
+        last = None
+        for idx, header in enumerate(self._header_row):
+            if headers_like and headers_like not in header:
+                continue
+            if last is not None and idx > last + 1:
+                print("[...]")
+                pass
+            print(f"{idx:3d}: {header}")
+            last = idx
             pass
         pass
 
@@ -596,6 +604,7 @@ class CSVFileHandler(ProcInfo):
         parser.add_argument('files', default=[], nargs='+', help="Files to process. If this is a directory, process all files in the directory.")  # noqa: E501
         parser.add_argument('--debug', default=False, action='store_true', dest='debug_on', help="Turn debugging on.")  # noqa: E501
         parser.add_argument('-H', '--headers', default=False, action='store_true', dest='show_headers', help="Show the CSV headers and exit.")  # noqa: E501
+        parser.add_argument('-L', '--headers-like', default=False, dest='headers_like', help="Show the CSV headers that contain the string (case insensitive).")  # noqa: E501
         parser.add_argument('-M', '--must-not-match', default=[], action='append', dest='must_not_match', help="Exclude any rows that match the provided criteria (see --help-crit).")  # noqa: E501
         parser.add_argument('-T', '--run-tests', default=False, action='store_true', dest='run_tests', help="Run tests.")  # noqa: E501
         parser.add_argument('-c', '--columns', default=[], action='append', dest='columns', help="The columns to use from the CSV.")  # noqa: E501
@@ -616,8 +625,8 @@ class CSVFileHandler(ProcInfo):
             for criteria in args.must_not_match:
                 c.add_must_not_match(criteria)
                 pass
-            if args.show_headers:
-                c.show_headers()
+            if args.show_headers or args.headers_like:
+                c.show_headers(args.headers_like)
             else:
                 c.load()
                 writer = csv.writer(sys.stdout)

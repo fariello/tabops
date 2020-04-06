@@ -4,6 +4,8 @@ import csv
 import sys
 import argparse
 import re
+import os
+import math
 
 from general.procs import ProcInfo
 from general.fileprogress import FileProgressBar
@@ -442,20 +444,67 @@ class CSVFileHandler(ProcInfo):
         self._loaded = True
         return self
 
-    def show_headers(self, headers_like):
+    def _chunk_list(self, l, n):
+        # looping till length l
+        for i in range(0, len(l), n):
+            yield l[i:i + n] 
+
+    def _header_cols(self, header_list):
+        width = int(os.getenv('COLUMNS', 122))
+        max_len = None
+        for line in header_list:
+            if max_len is None or len(line) > max_len:
+                max_len = len(line)
+                pass
+            pass
+        num_cols = int(width / (max_len + 6))
+        num_rows = math.ceil(len(header_list) / num_cols)
+        header_list = list(self._chunk_list(header_list, num_rows))
+        output = []
+        for col, col_list in enumerate(header_list):
+            for row, header in enumerate(col_list):
+                if not col:
+                    output.append(["" for x in range(len(header_list))])
+                    pass
+                try:
+                    output[row][col] = header
+                except IndexError as err:
+                    for col_idx, col_list in enumerate(header_list):
+                        print(f"col{col_idx}={col_list}")
+                        pass
+                    print(f"ERR: output={output}")
+                    print(f"ERR: row={row}, col={col}")
+                    raise err
+                pass
+            pass
+        fstring = f"%-{max_len}s"
+        for row in output:
+            print(" ".join([fstring % x for x in row]).rstrip())
+            pass
+        return self
+
+    def show_headers(self, headers_like, show_missing=False):
         headers_like = headers_like.lower() if headers_like else headers_like
         print("Headers:")
         last = None
+        header_list = []
         for idx, header in enumerate(self._header_row):
             if headers_like and headers_like not in header:
                 continue
-            if last is not None and idx > last + 1:
-                print("[...]")
+            if last is not None and idx > last + 1 and show_missing:
+                header_list.append("  - : -")
                 pass
-            print(f"{idx:3d}: {header}")
+            header_list.append(f"{idx:4d}:{header}")
             last = idx
             pass
-        pass
+        if len(header_list) > 20:
+            return self._header_cols(header_list)
+        else:
+            for line in header_list:
+                print(line)
+                pass
+            pass
+        return self
 
     def set_header_row(self, row, warn=True):
         if (self._header_row is not None or self._hdrs2idx) and warn:
@@ -613,6 +662,7 @@ class CSVFileHandler(ProcInfo):
         parser.add_argument('-v', '--verbose', default=0, dest='verbosity', action='count', help="Increase verbosity. Can have multiple.")  # noqa: E501
         tog(['-log'], "Log information to a log file.", False, 'do_log')  # noqa: E501
         tog(['-inline'], "Output immediately.", True, 'output_inline')  # noqa: E501
+        tog(['-show-skipped-headers'], "When using -L, show skipped indexes.", False, 'show_skipped_headers')  # noqa: E501
         args = parser.parse_args()
         args.verbosity = 1 + args.verbosity - args.quiet
         if args.run_tests:
@@ -626,7 +676,7 @@ class CSVFileHandler(ProcInfo):
                 c.add_must_not_match(criteria)
                 pass
             if args.show_headers or args.headers_like:
-                c.show_headers(args.headers_like)
+                c.show_headers(args.headers_like, args.show_skipped_headers)
             else:
                 c.load()
                 writer = csv.writer(sys.stdout)

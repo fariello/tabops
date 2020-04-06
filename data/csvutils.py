@@ -3,17 +3,333 @@
 import csv
 import sys
 import argparse
+import re
 
 from general.procs import ProcInfo
 from general.fileprogress import FileProgressBar
 
 
+class CSVCriteriaParseException(ValueError):
+    pass
+
+
+class CSVCriteria:
+
+    SPECIAL_CHARS = ['~', '=', '<', '>', '!']
+    SPECIAL_FUNCS_MAPPER = {
+        "startswith": "startswith", "starts": "startswith", "endswith": "endswith",
+        "ends": "endswith", "cont": "contains", "contains": "contains",
+    }
+    SPECIAL_RE = re.compile('.*[' + ''.join(SPECIAL_CHARS) + '].*')
+    SPECIAL_FUNCS_RE_STR = '(' + '|'.join(SPECIAL_FUNCS_MAPPER.keys()) + ')'
+    QUOTED_RE = re.compile(r'^\s*(["\'])([^\1]+?)\1\s*(.*)$')
+    UNQUOTED_RE = re.compile(r'^\s*(.*?)\s*([~=<>!].*|[^~=<>!]*)$')
+    CONDITION_SYMBOL_RE = re.compile(r'^\s*([^~=<>!]+|)(==|=|!=|<|>|<=|=>|~=|~!)\s*(.*)$')
+    CONDITION_LONG_RE = re.compile(r'^\s*(!?)\s*' + SPECIAL_FUNCS_RE_STR + r'\s*(\()\s*(.*?)\s*(\))\s*')
+    raise_exceptions = False
+
+    def exception(self, msg):
+        if self.raise_exceptions:
+            raise CSVCriteriaParseException(msg)
+        return self._parent.fatal(msg)
+
+    def __init__(self, parent, criteria, negate):
+        self._condition = None
+        self._criteria = criteria
+        self._first_val_is_idx = None
+        self._first_part = None
+        self._first_quoted = None
+        self._first_val = None
+        self._function = None
+        self._negate = negate
+        self._parent = parent
+        self._reg = None
+        self._rest = None
+        self._second_val_is_idx = None
+        self._second_part = None
+        self._second_quoted = None
+        self._second_val = None
+        self._debug = getattr(self._parent.args, 'debug_on', False)
+        self._is_num = False
+        if not self._parse_criteria():
+            return self.exception(f"Failed to process match criteria '{self._criteria}'.")
+        pass
+
+    def _set_col_or_val(self, what, dest, quoted, try_num):
+        """Set parameters based on criteria.
+
+        This is an internal method.
+
+        Args:
+            what: The thing to try to convert
+            dest (str): The destination attribute
+            try_num (bool): Should we check to see if it's a number?
+        Returns:
+            `None`
+        Raises:
+            Nothing
+        """
+        if quoted:
+            # Quoted values do not get converted.
+            setattr(self, dest, what)
+            setattr(self, dest + '_is_idx', False)
+            return
+        # Strip whitespce in unquoted
+        what = what.strip()
+        # If we should try to see if "what" is a number, do it first.
+        if try_num:
+            try:
+                # If it contains a ".", try converting to a float (rather than
+                # nesting try/except)
+                if "." in what:
+                    num = float(what)
+                else:
+                    num = int(what)
+                    pass
+                self._is_num = True
+                setattr(self, dest, num)
+                setattr(self, dest + '_is_idx', False)
+                return
+            except ValueError:
+                pass
+            pass
+        # If we got here, it's either not a number or we were not supposed to
+        # try to convert it. Try to convert to a column index without raising
+        # errors.
+        idx = self._parent.hdr2idx(what, False)
+        # If it's not an index, they it's just a bare value.
+        if idx is None:
+            setattr(self, dest, what)
+            setattr(self, dest + '_is_idx', False)
+            return
+        setattr(self, dest, idx)
+        setattr(self, dest + '_is_idx', True)
+        return
+
+    def _parse_next(self, rest):
+        m = self.QUOTED_RE.search(rest)
+        if m:
+            quoted, first, rest = bool(m.group(1)), m.group(2), m.group(3)
+            if self._debug:
+                print(f" Matched QUOTED_RE r'{self.QUOTED_RE.pattern}': input=\"{rest}\"; Return: quoted={quoted}, match=\"{first}\", rest=\"{rest}\"")
+                pass
+            return quoted, first, rest
+        if self._debug:
+            print(f" NO Match QUOTED_RE r'{self.QUOTED_RE.pattern}': input=\"{rest}\"")
+            pass
+        if not self.SPECIAL_RE.match(rest):
+            if self._debug:
+                print(f" NO Match SPECIAL_RE r'{self.SPECIAL_RE.pattern}': input=\"{rest}\"; Return: quoted=False, match=\"{rest}\", rest=\"\"")
+                pass
+            return False, rest, ""
+        if self._debug:
+            print(f" Match SPECIAL_RE r'{self.SPECIAL_RE.pattern}'")
+            pass
+        m = self.UNQUOTED_RE.search(rest)
+        if m:
+            first, rest = m.group(1), m.group(2)
+            if self._debug:
+                print(
+                    f" Matched UNQUOTED_RE r'{self.UNQUOTED_RE.pattern}': input=\"{rest}\"; Return: quoted=False, match=\"{first}\", rest=\"{rest}\""
+                )
+                pass
+            return False, first, rest
+        self._pinfo()
+        self._parent.error(f"While parsing '{rest}'.")
+        self._parent.error(f" - No quoted strings matching r'{self.QUOTED_RE.pattern}'.")
+        self._parent.error(f" - No symbols matching r'{self.SPECIAL_RE.pattern}'.")
+        self._parent.error(f" - No non-quoted string matching r'{self.UNQUOTED_RE.pattern}'.")
+        return self.exception(
+            f"Syntax error in condition '{self._criteria}':\n"
+            f" - Unable to parse '{rest}'."
+        )
+
+    def _parse_condition(self, rest):
+        m = self.CONDITION_SYMBOL_RE.search(rest)
+        if m:
+            negate, start, condition, rest = False, m.group(1), m.group(2), m.group(3)
+            if start:
+                self._pinfo()
+                return self.exception(f"Syntax error in condition '{self._criteria}': Found '{start}' before '{condition}'. Unterminated quote?")
+            return negate, condition, rest
+        m = self.CONDITION_LONG_RE.search(rest)
+        if m:
+            negate, verb, paren, rest = bool(m.group(1)), m.group(2), m.group(3), m.group(4)
+            if not paren:
+                self._pinfo()
+                return self.exception(
+                    f"Syntax error in condition '{self._criteria}': '{verb}' "
+                    f"requires parentheses [e.g., {verb}('something')]. {[negate, verb, paren, rest]}"
+                )
+            return negate, verb, rest
+        self._pinfo()
+        self._parent.error(f"ERROR: Did not match re: {self.CONDITION_SYMBOL_RE.pattern}")
+        self._parent.error(f"ERROR: Did not match re: {self.CONDITION_LONG_RE.pattern}")
+        return self.exception(f"Syntax error in condition '{self._criteria}': Unable to parse '{rest}'.")
+
+    def _pinfo(self):
+        if self._debug:
+            print(
+                f"CSVCriteria('{self._criteria}') - Must{' NOT' if self._negate else ''} Match:\n"
+                f" -- first_part ............. '{self._first_part}' Quoted: {self._first_quoted}\n"
+                f" -- first_val .............. '{self._first_val}' Is Idx: {self._first_val_is_idx}\n"
+                f" -- condition .............. '{self._condition}'\n"
+                f" -- second_part ............ '{self._second_part}' Quoted: {self._second_quoted}\n"
+                f" -- second_val ............. '{self._second_val}' Is Idx: {self._second_val_is_idx}\n"
+                f" -- second_is_num .......... {self._is_num}\n"
+                f" -- remainder .............. '{self._rest}'"
+            )
+            pass
+        return self
+
+    def _parse_criteria(self):
+        """Try to process this as the first type of condition."""
+        self._rest = self._criteria
+        if self._debug:
+            print(f"After self._parse_next({self._rest})")
+            pass
+        self._first_quoted, self._first_part, self._rest = self._parse_next(self._rest)
+        self._pinfo()
+        if self._debug:
+            print(f"After self._parse_condition({self._rest})")
+            pass
+        self._negate, self._condition, self._rest = self._parse_condition(self._rest)
+        self._pinfo()
+        if self._debug:
+            print(f"After self._parse_next({self._rest})")
+            pass
+        self._second_quoted, self._second_part, self._rest = self._parse_next(self._rest)
+        self._pinfo()
+        if self._rest:
+            self._pinfo()
+            return self.exception(f"Syntax error in condition '{self._criteria}': Don't know what to do with trailing '{self._rest}'.")
+        self._set_col_or_val(self._first_part, '_first_val', self._first_quoted, try_num=False)
+        self._set_col_or_val(self._second_part, '_second_val', self._second_quoted, try_num=True)
+        if self._debug:
+            self._pinfo()
+            pass
+        functions = {
+            "=": self.eq, "==": self.eq, ">": self.gt, "<": self.lt, "<=": self.lteq,
+            ">=": self.gteq, "!=": self.ne, "~=": self.re_match, "~!": self.not_re_match,
+            "startswith": self.startswith, "endswith": self.endswith, "contains": self.contains,
+        }
+        if self._condition not in functions:
+            self.exception(f"I don't understand conditional '{self._condition}'. Getting this message suggests a bug.")
+            pass
+        self._function = functions[self._condition]
+        if self._condition in {"~=", "~!"}:
+            if self._second_val_is_idx:
+                return self.exception(
+                    f"Cannot have a column ('{self._first_part}') in a regular expression match: "
+                    f"'{self._criteria}'"
+                )
+            self._reg = re.compile(self._second_val)
+            pass
+        return True
+
+    def check(self, row):
+        if self._debug:
+            # print(f"Checking {row}.")
+            pass
+        a = row[self._first_val] if self._first_val_is_idx else self._first_val
+        if self._is_num:
+            try:
+                if "." in a:
+                    a = float(a)
+                else:
+                    a = int(a)
+                    pass
+            except ValueError:
+                if self._negate:
+                    return True
+                return False
+            pass
+        b = row[self._second_val] if self._second_val_is_idx else self._second_val
+        if self._debug:
+            print(f"Checking a={type(a).__name__}({a}), b={type(b).__name__}({b}), condition={self._condition}, is_num={self._is_num}.")
+            pass
+        if self._negate:
+            return not self._function(a, b)
+        return self._function(a, b)
+
+    def lt(self, a, b):
+        return a < b
+
+    def gt(self, a, b):
+        return a > b
+
+    def lteq(self, a, b):
+        return a <= b
+
+    def gteq(self, a, b):
+        return a >= b
+
+    def eq(self, a, b):
+        return a == b
+
+    def ne(self, a, b):
+        return a != b
+
+    def startswith(self, a, b):
+        try:
+            return a.startswith(b)
+        except AttributeError:
+            pass
+        return False
+
+    def endswith(self, a, b):
+        try:
+            return a.endswith(b)
+        except AttributeError:
+            pass
+        return False
+
+    def contains(self, a, b):
+        try:
+            return b in a
+        except TypeError:
+            pass
+        return False
+
+    def not_startswith(self, a, b):
+        try:
+            return not a.startswith(b)
+        except AttributeError:
+            pass
+        return True
+
+    def not_endswith(self, a, b):
+        try:
+            return not a.endswith(b)
+        except AttributeError:
+            pass
+        return True
+
+    def not_contains(self, a, b):
+        try:
+            return b not in a
+        except TypeError:
+            pass
+        return True
+
+    def re_match(self, a):
+        return bool(self._reg.search(a))
+
+    def not_re_match(self, a):
+        return not bool(self._reg.search(a))
+
+    pass
+
+
 class CSVFileHandler(ProcInfo):
     """A convenience calss for dealing with CSV files / data."""
 
+    HEADER_RM_CHARS_RE = re.compile(r'[^A-Za-z_ ]+')
+
     def __init__(self, args, filename, has_header_row=True, fileprog=None):
+        """Init this object."""
         super().__init__(args, log=False)
-        self.set_log_to_file(self.get_arg('do_log', False))
+        self.set_log_to_file(getattr(self.args, 'do_log', False))
         self._filename = filename
         self._has_header_row = has_header_row
         self._rows_read = 0
@@ -26,14 +342,27 @@ class CSVFileHandler(ProcInfo):
         self._loaded = False
         self._data = None
         self._reader = None
+        self._csv_writer = None
+        self._output_inline = getattr(self.args, 'output_inline', True)
+        self._must_match = []
+        self._must_not_match = []
         pass
 
     @property
     def data(self):
+        """Get the data."""
         if not self._loaded:
             self.load()
             pass
         return self._data
+
+    def add_must_match(self, criteria):
+        self._must_match.append(CSVCriteria(self, criteria, False))
+        pass
+
+    def add_must_not_match(self, criteria):
+        self._must_match.append(CSVCriteria(self, criteria, True))
+        pass
 
     def set_has_header_row(self, value):
         self._has_header_row = bool(value)
@@ -41,7 +370,7 @@ class CSVFileHandler(ProcInfo):
 
     def set_fileprogressbar(self, fileprog):
         if not isinstance(fileprog, FileProgressBar):
-            raise ValueError(f"'fileprog' (of type {type(fileprog).__name__} is not a FileProgressBar.")
+            return self.exception(f"'fileprog' (of type {type(fileprog).__name__} is not a FileProgressBar.")
         self._fp = fileprog
         return self
 
@@ -59,17 +388,43 @@ class CSVFileHandler(ProcInfo):
         return self._reader
 
     @property
+    def csv_writer(self):
+        if not self._csv_writer:
+            self._csv_writer = csv.writer(sys.stdout)
+            pass
+        return self._csv_writer
+
+    @property
     def fh(self):
         if self._fh is None:
             if self._fp is None:
                 # self._fp = FileProgressBar(self.filename, self)
-                self._fp = open(self.filename,'r')
+                self._fp = open(self.filename, 'r')
                 self._fh = self._fp
             else:
                 self._fh = self._fp.reader_notell()
                 pass
             pass
         return self._fh
+
+    def _handle_input_row(self, row, is_header=False):
+        if self._must_match and not is_header:
+            for m in self._must_match:
+                if not m.check(row):
+                    return
+                pass
+            pass
+        if self._csv_writer:
+            try:
+                self._csv_writer.writerow(self.get_selected_cols(row))
+            except BrokenPipeError:
+                sys.exit(1)
+                pass
+            pass
+        else:
+            self._data.append(self.get_selected_cols(row))
+            pass
+        pass
 
     def load(self):
         """Load the data form the file."""
@@ -79,8 +434,10 @@ class CSVFileHandler(ProcInfo):
             self._data = []
             pass
         self._load_header_row()
+        _ = self.csv_writer if self._output_inline else None
+        self._handle_input_row(self._header_row, is_header=True)
         for row in self.csv_reader:
-            self._data.append(self.get_selected_cols(row))
+            self._handle_input_row(row)
             pass
         self._loaded = True
         return self
@@ -95,7 +452,9 @@ class CSVFileHandler(ProcInfo):
     def set_header_row(self, row, warn=True):
         if (self._header_row is not None or self._hdrs2idx) and warn:
             self.warn(f"Re-setting header row for CSVFileHandler('{self.filename}').")
-        self._header_row = row
+            pass
+        self._orig_header_row = row
+        self._header_row = [self.HEADER_RM_CHARS_RE.sub('_', x) for x in row]
         self._hdrs2idx = {}
         if self._has_header_row:
             for idx, header in enumerate(self._header_row):
@@ -109,12 +468,22 @@ class CSVFileHandler(ProcInfo):
             pass
         return self
 
-    def hdr2idx(self, header):
+    def hdr2idx(self, header, raise_error=True):
         """Get the index for a given header."""
+        if isinstance(header, int):
+            return header
         if header in self._hdrs2idx:
             return self._hdrs2idx[header]
-        raise ValueError(f"Attempt to get the index for a non-existent header "
-                         f"('{header}') for CSVFileHandler('{self.filename}').")
+        try:
+            return int(header)
+        except ValueError:
+            pass
+        if raise_error:
+            return self.exception(
+                f"Attempt to get the index for a non-existent header "
+                f"('{header}') for CSVFileHandler('{self.filename}')."
+            )
+        return None
 
     def _inc_range(self, start, stop):
         if not isinstance(start, int):
@@ -129,7 +498,7 @@ class CSVFileHandler(ProcInfo):
             return [x for x in range(start, stop + 1)]
         return [x for x in range(start, stop - 1, -1)]
 
-    def hdr2idxs(self, header):
+    def hdr2idxs(self, header):  # noqa: C901
         """Get the indexes for multiple headers.
 
         Given one or more headers, ranges or headers, or comma-separated strings
@@ -150,29 +519,29 @@ class CSVFileHandler(ProcInfo):
         idxs = []
         if isinstance(header, int):
             return [header]
-        if isinstance(header, list):
+        elif isinstance(header, list):
             for h in header:
                 idxs += self.hdr2idxs(h)
                 pass
             return idxs
-        if header in self._hdrs2idx:
+        elif header in self._hdrs2idx:
             return [self._hdrs2idx[header]]
-        if "-" in header:
+        elif "-" in header:
             h1, h2 = header.split("-", 1)
             if "-" in h2:
-                raise ValueError(
+                return self.exception(
                     f"Attempt to get a 'range' from '{header}' "
                     f"which has more than one '-' for CSVFileHandler('{self.filename}')."
                 )
             try:
                 return self._inc_range(h1, h2)
             except ValueError:
-                raise ValueError(
+                return self.exception(
                     f"Attempt to get a 'range' from '{header}' but I could not convert"
                     f"one or more of 'h1' or 'h2' for CSVFileHandler('{self.filename}')."
                 )
             pass
-        if "," in header:
+        elif "," in header:
             return self.hdr2idxs(header.split(","))
         try:
             return [int(header)]
@@ -225,16 +594,28 @@ class CSVFileHandler(ProcInfo):
         ProcInfo.set_argparse_parser(parser)
         tog = ProcInfo.toggler
         parser.add_argument('files', default=[], nargs='+', help="Files to process. If this is a directory, process all files in the directory.")  # noqa: E501
-        parser.add_argument('-c', '--columns', default=[], action='append', dest='columns', help="The columns to use from the CSV.")  # noqa: E501
+        parser.add_argument('--debug', default=False, action='store_true', dest='debug_on', help="Turn debugging on.")  # noqa: E501
         parser.add_argument('-H', '--headers', default=False, action='store_true', dest='show_headers', help="Show the CSV headers and exit.")  # noqa: E501
-        parser.add_argument('-d', '--debug', default=False, action='store_true', dest='debug_on', help="Turn debugging on.")  # noqa: E501
+        parser.add_argument('-M', '--must-not-match', default=[], action='append', dest='must_not_match', help="Exclude any rows that match the provided criteria (see --help-crit).")  # noqa: E501
+        parser.add_argument('-T', '--run-tests', default=False, action='store_true', dest='run_tests', help="Run tests.")  # noqa: E501
+        parser.add_argument('-c', '--columns', default=[], action='append', dest='columns', help="The columns to use from the CSV.")  # noqa: E501
+        parser.add_argument('-m', '--must-match', default=[], action='append', dest='must_match', help="Include only rows that match the provided criteria (see --help-crit).")  # noqa: E501
         parser.add_argument('-q', '--quiet', default=0, dest='quiet', action='count', help="Decrease verbosity. Can have multiple.")  # noqa: E501
         parser.add_argument('-v', '--verbose', default=0, dest='verbosity', action='count', help="Increase verbosity. Can have multiple.")  # noqa: E501
         tog(['-log'], "Log information to a log file.", False, 'do_log')  # noqa: E501
+        tog(['-inline'], "Output immediately.", True, 'output_inline')  # noqa: E501
         args = parser.parse_args()
         args.verbosity = 1 + args.verbosity - args.quiet
+        if args.run_tests:
+            CSVCriteria.raise_exceptions = True
         for filename in args.files:
             c = CSVFileHandler(args, filename).select_headers(args.columns)
+            for criteria in args.must_match:
+                c.add_must_match(criteria)
+                pass
+            for criteria in args.must_not_match:
+                c.add_must_not_match(criteria)
+                pass
             if args.show_headers:
                 c.show_headers()
             else:

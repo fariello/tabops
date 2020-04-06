@@ -347,7 +347,7 @@ class CSVFileHandler(ProcInfo):
         self._csv_writer = None
         self._output_inline = getattr(self.args, 'output_inline', True)
         self._must_match = []
-        self._must_not_match = []
+        # self._must_not_match = []
         pass
 
     @property
@@ -362,9 +362,9 @@ class CSVFileHandler(ProcInfo):
         self._must_match.append(CSVCriteria(self, criteria, False))
         pass
 
-    def add_must_not_match(self, criteria):
-        self._must_match.append(CSVCriteria(self, criteria, True))
-        pass
+    # def add_must_not_match(self, criteria):
+    #     self._must_match.append(CSVCriteria(self, criteria, True))
+    #     pass
 
     def set_has_header_row(self, value):
         self._has_header_row = bool(value)
@@ -654,17 +654,67 @@ class CSVFileHandler(ProcInfo):
         parser.add_argument('--debug', default=False, action='store_true', dest='debug_on', help="Turn debugging on.")  # noqa: E501
         parser.add_argument('-H', '--headers', default=False, action='store_true', dest='show_headers', help="Show the CSV headers and exit.")  # noqa: E501
         parser.add_argument('-L', '--headers-like', default=False, dest='headers_like', help="Show the CSV headers that contain the string (case insensitive).")  # noqa: E501
-        parser.add_argument('-M', '--must-not-match', default=[], action='append', dest='must_not_match', help="Exclude any rows that match the provided criteria (see --help-crit).")  # noqa: E501
+        # parser.add_argument('-M', '--must-not-match', default=[], action='append', dest='must_not_match', help="Exclude any rows that match the provided criteria (see --help-crit).")  # noqa: E501
         parser.add_argument('-T', '--run-tests', default=False, action='store_true', dest='run_tests', help="Run tests.")  # noqa: E501
         parser.add_argument('-c', '--columns', default=[], action='append', dest='columns', help="The columns to use from the CSV.")  # noqa: E501
         parser.add_argument('-m', '--must-match', default=[], action='append', dest='must_match', help="Include only rows that match the provided criteria (see --help-crit).")  # noqa: E501
+        parser.add_argument('--help-crit', default=False, action='store_true', dest='help_criteria', help="Show the CSV headers and exit.")  # noqa: E501
         parser.add_argument('-q', '--quiet', default=0, dest='quiet', action='count', help="Decrease verbosity. Can have multiple.")  # noqa: E501
         parser.add_argument('-v', '--verbose', default=0, dest='verbosity', action='count', help="Increase verbosity. Can have multiple.")  # noqa: E501
         tog(['-log'], "Log information to a log file.", False, 'do_log')  # noqa: E501
         tog(['-inline'], "Output immediately.", True, 'output_inline')  # noqa: E501
-        tog(['-show-skipped-headers'], "When using -L, show skipped indexes.", False, 'show_skipped_headers')  # noqa: E501
+        tog(['-show-skipped'], "show skipped indexes shen using -L.", False, 'show_skipped_headers')  # noqa: E501
         args = parser.parse_args()
         args.verbosity = 1 + args.verbosity - args.quiet
+        if args.help_criteria:
+            print(f"""Generally:
+    FIRST_THING COMPARISON SECOND_THING
+    FIRST_THING [!]FUNCTION( SECOND_THING )
+Where:
+FIRST_THING if enclosed in double or single quotes is considered s string
+    leteral, if it's the name of a column header, it refers to the contents
+    of that column, and if it's an integer it is interpreted as potentially
+    being the index (starting at zero) of a column.
+SECOND_THING is much like FIRST_THING, except that if it is a number,
+    whether a float or and integer, it is assumed to be a numeric literal
+    in stead of a column index.
+COMPARISON is one of =, ==, >, <, >=, <=, !=, ~=, or ~!
+FUNCTION is one of {', '.join(sorted(CSVCriteria.SPECIAL_FUNCS_MAPPER.keys()))}
+a "!" (without quote) in front of FUNCTION does the opposite.
+
+Examples:
+-m 'col1 = "foo"'
+    Rows where the contents of col1 are equal to "foo". Uses string
+    comparison.
+-m 'col1 = col2'
+    Rows where the contents of col1 are equal to the contents of colu2. Uses
+    string comparison.
+-m 'col1 = 0' or -m 'col1 = 0.0'
+    Rows where the numeric contents of col1 are equal to 0. Non numeric values
+    will not match.
+-m 'col1 != "foo"'
+    Rows where the contents of col1 are not equal to "foo". Uses string
+    comparison.
+-m 'col1 != 0' or -m 'col1 != 0.0'
+    Rows where the numeric contents of col1 are not equal to 0. Non numeric
+    values will match.
+-m 'col1 contains( "foo" )'
+    Rows where the contents of col1 contain the string "foo". Uses string
+    comparison.
+-m 'col1 !contains( "foo" )'
+    Rows where the contents of col1 do not contain the string "foo". Uses
+    string comparison.
+-m 'col1 contains( col2 )'
+    Rows where the contents of col1 contain the contents of col2. Uses
+    string comparison.
+-m 'col1 startswith( "foo" )'
+    Rows where the contents of col1 start with the string "foo". Uses
+    string comparison.
+-m 'col1 endswith( "foo" )'
+    Rows where the contents of col1 end with the string "foo". Uses string
+    comparison.""")
+            sys.exit(0)
+            pass
         if args.run_tests:
             CSVCriteria.raise_exceptions = True
         for filename in args.files:
@@ -672,9 +722,9 @@ class CSVFileHandler(ProcInfo):
             for criteria in args.must_match:
                 c.add_must_match(criteria)
                 pass
-            for criteria in args.must_not_match:
-                c.add_must_not_match(criteria)
-                pass
+            # for criteria in args.must_not_match:
+            #     c.add_must_not_match(criteria)
+            #     pass
             if args.show_headers or args.headers_like:
                 c.show_headers(args.headers_like, args.show_skipped_headers)
             else:

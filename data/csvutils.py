@@ -351,6 +351,16 @@ class CSVFileHandler(ProcInfo):
         pass
 
     @property
+    def hdrs2idx(self):
+        """Get hdrs2idx."""
+        return self._hdrs2idx
+
+    @property
+    def header_row(self):
+        """Get header_row."""
+        return self._header_row
+
+    @property
     def data(self):
         """Get the data."""
         if not self._loaded:
@@ -612,7 +622,9 @@ class CSVFileHandler(ProcInfo):
 
     def load_header_row(self):
         """Load the header row from the CSV file."""
-        pass
+        if not self._header_row:
+            self._load_header_row()
+        return self
 
     def select_headers(self, headers_spec):
         """Select headers for processing."""
@@ -641,33 +653,8 @@ class CSVFileHandler(ProcInfo):
         return self._filename
 
     @staticmethod
-    def main():
-        """Do the main event."""
-        parser = argparse.ArgumentParser(
-            prog=ProcInfo.MAIN_BASENAME,
-            description='A simpe CSV reader for testing.',
-            # formatter_class=argparse.ArgumentDefaultsHelpFormatter,
-        )
-        ProcInfo.set_argparse_parser(parser)
-        tog = ProcInfo.toggler
-        parser.add_argument('files', default=[], nargs='+', help="Files to process. If this is a directory, process all files in the directory.")  # noqa: E501
-        parser.add_argument('--debug', default=False, action='store_true', dest='debug_on', help="Turn debugging on.")  # noqa: E501
-        parser.add_argument('-H', '--headers', default=False, action='store_true', dest='show_headers', help="Show the CSV headers and exit.")  # noqa: E501
-        parser.add_argument('-L', '--headers-like', default=False, dest='headers_like', help="Show the CSV headers that contain the string (case insensitive).")  # noqa: E501
-        # parser.add_argument('-M', '--must-not-match', default=[], action='append', dest='must_not_match', help="Exclude any rows that match the provided criteria (see --help-crit).")  # noqa: E501
-        parser.add_argument('-T', '--run-tests', default=False, action='store_true', dest='run_tests', help="Run tests.")  # noqa: E501
-        parser.add_argument('-c', '--columns', default=[], action='append', dest='columns', help="The columns to use from the CSV.")  # noqa: E501
-        parser.add_argument('-m', '--must-match', default=[], action='append', dest='must_match', help="Include only rows that match the provided criteria (see --help-crit).")  # noqa: E501
-        parser.add_argument('--help-crit', default=False, action='store_true', dest='help_criteria', help="Show the CSV headers and exit.")  # noqa: E501
-        parser.add_argument('-q', '--quiet', default=0, dest='quiet', action='count', help="Decrease verbosity. Can have multiple.")  # noqa: E501
-        parser.add_argument('-v', '--verbose', default=0, dest='verbosity', action='count', help="Increase verbosity. Can have multiple.")  # noqa: E501
-        tog(['-log'], "Log information to a log file.", False, 'do_log')  # noqa: E501
-        tog(['-inline'], "Output immediately.", True, 'output_inline')  # noqa: E501
-        tog(['-show-skipped'], "show skipped indexes shen using -L.", False, 'show_skipped_headers')  # noqa: E501
-        args = parser.parse_args()
-        args.verbosity = 1 + args.verbosity - args.quiet
-        if args.help_criteria:
-            print(f"""Generally:
+    def help_criteria():
+        print(f"""Generally:
     FIRST_THING COMPARISON SECOND_THING
     FIRST_THING [!]FUNCTION( SECOND_THING )
 Where:
@@ -713,7 +700,73 @@ Examples:
 -m 'col1 endswith( "foo" )'
     Rows where the contents of col1 end with the string "foo". Uses string
     comparison.""")
-            sys.exit(0)
+        sys.exit(0)
+        pass
+
+    @staticmethod
+    def help_create():
+        print(f"""Generally:
+Examples:
+-C 'new_col = col_1 OPER col_2'
+
+     OPER is the Pythonic operator: one of the following:
+
+    + Addition, - Subtraction, / Divistion, * Multiplication,
+    ** Raising to the power, | Bitwise OR, & Bitwise AND, << Bitwise left shift
+    >> Bitwise right shift, ~ Bitwise component, ^ Bitwise XOR
+
+    A new column named new_col is populated with the result of OPER. If the
+    values in col_1 and col_2 are converted to numbers (either floats or ints)
+    and the resulting value is stored in new_col. If a value cannot be converted
+    to a number, zero is used instead. NOTE: This can result in np.nan values.
+
+    NOTE: If col_1 does not map on to a column header, we try to convert it into
+    a numeric literal. It will not be "converted" into a column index.
+
+-T 'new_col = col_1 + col_2'
+
+   Similar to the -C, but no numeric converstions take place. Everything is
+   treated as a string. Therefore, 'new_col=col_1+col_2' creates a new column
+   named 'new_col' which contains the values of col_1 and col_2 concatenated
+   together.
+""")
+        sys.exit(0)
+        pass
+
+    @staticmethod
+    def main():
+        """Do the main event."""
+        parser = argparse.ArgumentParser(
+            prog=ProcInfo.MAIN_BASENAME,
+            description='A simpe CSV reader for testing.',
+            # formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+        )
+        ProcInfo.set_argparse_parser(parser)
+        tog = ProcInfo.toggler
+        parser.add_argument('files', default=[], nargs='+', help="Files to process. If this is a directory, process all files in the directory.")  # noqa: E501
+        parser.add_argument('--debug', default=False, action='store_true', dest='debug_on', help="Turn debugging on.")  # noqa: E501
+        parser.add_argument('-H', '--headers', default=False, action='store_true', dest='show_headers', help="Show the CSV headers and exit.")  # noqa: E501
+        parser.add_argument('-L', '--headers-like', default=False, dest='headers_like', help="Show the CSV headers that contain the string (case insensitive).")  # noqa: E501
+        # parser.add_argument('-M', '--must-not-match', default=[], action='append', dest='must_not_match', help="Exclude any rows that match the provided criteria (see --help-crit).")  # noqa: E501
+        parser.add_argument('-T', '--run-tests', default=False, action='store_true', dest='run_tests', help="Run tests.")  # noqa: E501
+        parser.add_argument('-c', '--columns', default=[], action='append', dest='columns', help="The columns to use from the CSV.")  # noqa: E501
+        parser.add_argument('-C', '--create', default=[], action='append', dest='created_columns', help="Create a mew column based on the specification (see --help-create).")  # noqa: E501
+        parser.add_argument('-t', '--create-text', default=[], action='append', dest='created_text_columns', help="Create a mew column text based on the specification (see --help-create).")  # noqa: E501
+        parser.add_argument('-m', '--must-match', default=[], action='append', dest='must_match', help="Include only rows that match the provided criteria (see --help-crit).")  # noqa: E501
+        parser.add_argument('--help-crit', default=False, action='store_true', dest='help_criteria', help="Show the CSV headers and exit.")  # noqa: E501
+        parser.add_argument('--help-create', default=False, action='store_true', dest='help_create', help="Show the CSV headers and exit.")  # noqa: E501
+        parser.add_argument('-q', '--quiet', default=0, dest='quiet', action='count', help="Decrease verbosity. Can have multiple.")  # noqa: E501
+        parser.add_argument('-v', '--verbose', default=0, dest='verbosity', action='count', help="Increase verbosity. Can have multiple.")  # noqa: E501
+        tog(['-log'], "Log information to a log file.", False, 'do_log')  # noqa: E501
+        tog(['-inline'], "Output immediately.", True, 'output_inline')  # noqa: E501
+        tog(['-show-skipped'], "show skipped indexes shen using -L.", False, 'show_skipped_headers')  # noqa: E501
+        args = parser.parse_args()
+        args.verbosity = 1 + args.verbosity - args.quiet
+        if args.help_criteria:
+            CSVCriteria.help_criteria()
+            pass
+        if args.help_create:
+            CSVCreate.help_create()
             pass
         if args.run_tests:
             CSVCriteria.raise_exceptions = True

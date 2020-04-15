@@ -493,7 +493,7 @@ class CSVFileHandler(ProcInfo):
             pass
         return self
 
-    def show_headers(self, headers_like, show_missing=False):
+    def show_headers(self, headers_like=None, show_missing=False):
         headers_like = headers_like.lower() if headers_like else headers_like
         print("Headers:")
         last = None

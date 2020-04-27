@@ -8,16 +8,20 @@ import os
 import math
 
 from general.procs import ProcInfo
-from general.fileprogress import FileProgressBar
+from general.fileprogress import MultiFileProgress, FileProgressBar
 
 csv.field_size_limit(2**32)
 
 
-class CSVCriteriaParseException(ValueError):
+class CSVException(ValueError):
     pass
 
 
-class CSVCriteria:
+class CSVRowCriteriaParseException(CSVException):
+    pass
+
+
+class CSVRowCriteria:
 
     SPECIAL_CHARS = ['~', '=', '<', '>', '!']
     SPECIAL_FUNCS_MAPPER = {
@@ -34,7 +38,7 @@ class CSVCriteria:
 
     def exception(self, msg):
         if self.raise_exceptions:
-            raise CSVCriteriaParseException(msg)
+            raise CSVRowCriteriaParseException(msg)
         return self._parent.fatal(msg)
 
     def __init__(self, parent, criteria, negate, missing_error):
@@ -101,7 +105,7 @@ class CSVCriteria:
         # If we got here, it's either not a number or we were not supposed to
         # try to convert it. Try to convert to a column index without raising
         # errors.
-        idx = self._parent.hdr2idx(what, False)
+        idx = self._parent.header.hdr2idx(what, False)
         # If it's not an index, they it's just a bare value.
         if idx is None:
             setattr(self, dest, what)
@@ -116,25 +120,25 @@ class CSVCriteria:
         if m:
             quoted, first, rest = bool(m.group(1)), m.group(2), m.group(3)
             if self._debug:
-                print(f" Matched QUOTED_RE r'{self.QUOTED_RE.pattern}': input=\"{rest}\"; Return: quoted={quoted}, match=\"{first}\", rest=\"{rest}\"")
+                self.debug(f" Matched QUOTED_RE r'{self.QUOTED_RE.pattern}': input=\"{rest}\"; Return: quoted={quoted}, match=\"{first}\", rest=\"{rest}\"")
                 pass
             return quoted, first, rest
         if self._debug:
-            print(f" NO Match QUOTED_RE r'{self.QUOTED_RE.pattern}': input=\"{rest}\"")
+            self.debug(f" NO Match QUOTED_RE r'{self.QUOTED_RE.pattern}': input=\"{rest}\"")
             pass
         if not self.SPECIAL_RE.match(rest):
             if self._debug:
-                print(f" NO Match SPECIAL_RE r'{self.SPECIAL_RE.pattern}': input=\"{rest}\"; Return: quoted=False, match=\"{rest}\", rest=\"\"")
+                self.debug(f" NO Match SPECIAL_RE r'{self.SPECIAL_RE.pattern}': input=\"{rest}\"; Return: quoted=False, match=\"{rest}\", rest=\"\"")
                 pass
             return False, rest, ""
         if self._debug:
-            print(f" Match SPECIAL_RE r'{self.SPECIAL_RE.pattern}'")
+            self.debug(f" Match SPECIAL_RE r'{self.SPECIAL_RE.pattern}'")
             pass
         m = self.UNQUOTED_RE.search(rest)
         if m:
             first, rest = m.group(1), m.group(2)
             if self._debug:
-                print(
+                self.debug(
                     f" Matched UNQUOTED_RE r'{self.UNQUOTED_RE.pattern}': input=\"{rest}\"; Return: quoted=False, match=\"{first}\", rest=\"{rest}\""
                 )
                 pass
@@ -174,8 +178,8 @@ class CSVCriteria:
 
     def _pinfo(self):
         if self._debug:
-            print(
-                f"CSVCriteria('{self._criteria}') - Must{' NOT' if self._negate else ''} Match:\n"
+            self.debug(
+                f"CSVRowCriteria('{self._criteria}') - Must{' NOT' if self._negate else ''} Match:\n"
                 f" -- first_part ............. '{self._first_part}' Quoted: {self._first_quoted}\n"
                 f" -- first_val .............. '{self._first_val}' Is Idx: {self._first_val_is_idx}\n"
                 f" -- condition .............. '{self._condition}'\n"
@@ -191,17 +195,17 @@ class CSVCriteria:
         """Try to process this as the first type of condition."""
         self._rest = self._criteria
         if self._debug:
-            print(f"After self._parse_next({self._rest})")
+            self.debug(f"After self._parse_next({self._rest})")
             pass
         self._first_quoted, self._first_part, self._rest = self._parse_next(self._rest)
         self._pinfo()
         if self._debug:
-            print(f"After self._parse_condition({self._rest})")
+            self.debug(f"After self._parse_condition({self._rest})")
             pass
         self._negate, self._condition, self._rest = self._parse_condition(self._rest)
         self._pinfo()
         if self._debug:
-            print(f"After self._parse_next({self._rest})")
+            self.debug(f"After self._parse_next({self._rest})")
             pass
         self._second_quoted, self._second_part, self._rest = self._parse_next(self._rest)
         self._pinfo()
@@ -244,7 +248,7 @@ class CSVCriteria:
     def check(self, row):
         """Check if the row meets the match criteria."""
         if self._debug:
-            # print(f"Checking {row}.")
+            # self.debug(f"Checking {row}.")
             pass
         a = self._get_check_val(row, self._first_val_is_idx, self._first_val)
         if self._is_num:
@@ -261,7 +265,7 @@ class CSVCriteria:
             pass
         b = self._get_check_val(row, self._second_val_is_idx, self._second_val)
         if self._debug:
-            print(f"Checking a={type(a).__name__}({a}), b={type(b).__name__}({b}), condition={self._condition}, is_num={self._is_num}.")
+            self.debug(f"Checking a={type(a).__name__}({a}), b={type(b).__name__}({b}), condition={self._condition}, is_num={self._is_num}.")
             pass
         if self._negate:
             return not self._function(a, b)
@@ -335,225 +339,154 @@ class CSVCriteria:
 
     pass
 
+    @classmethod
+    def help_text(cls):
+        return (f"""Generally:
+    FIRST_THING COMPARISON SECOND_THING
+    FIRST_THING [!]FUNCTION( SECOND_THING )
+Where:
+FIRST_THING if enclosed in double or single quotes is considered s string
+    leteral, if it's the name of a column header, it refers to the contents
+    of that column, and if it's an integer it is interpreted as potentially
+    being the index (starting at zero) of a column.
+SECOND_THING is much like FIRST_THING, except that if it is a number,
+    whether a float or and integer, it is assumed to be a numeric literal
+    in stead of a column index.
+COMPARISON is one of =, ==, >, <, >=, <=, !=, ~=, or ~!
+FUNCTION is one of {', '.join(sorted(cls.SPECIAL_FUNCS_MAPPER.keys()))}
+a "!" (without quote) in front of FUNCTION does the opposite.
 
-class CSVFileHandler(ProcInfo):
-    """A convenience calss for dealing with CSV files / data."""
+Examples:
+-m 'col1 = "foo"'
+    Rows where the contents of col1 are equal to "foo". Uses string
+    comparison.
+-m 'col1 = col2'
+    Rows where the contents of col1 are equal to the contents of colu2. Uses
+    string comparison.
+-m 'col1 = 0' or -m 'col1 = 0.0'
+    Rows where the numeric contents of col1 are equal to 0. Non numeric values
+    will not match.
+-m 'col1 != "foo"'
+    Rows where the contents of col1 are not equal to "foo". Uses string
+    comparison.
+-m 'col1 != 0' or -m 'col1 != 0.0'
+    Rows where the numeric contents of col1 are not equal to 0. Non numeric
+    values will match.
+-m 'col1 contains( "foo" )'
+    Rows where the contents of col1 contain the string "foo". Uses string
+    comparison.
+-m 'col1 !contains( "foo" )'
+    Rows where the contents of col1 do not contain the string "foo". Uses
+    string comparison.
+-m 'col1 contains( col2 )'
+    Rows where the contents of col1 contain the contents of col2. Uses
+    string comparison.
+-m 'col1 startswith( "foo" )'
+    Rows where the contents of col1 start with the string "foo". Uses
+    string comparison.
+-m 'col1 endswith( "foo" )'
+    Rows where the contents of col1 end with the string "foo". Uses string
+    comparison.""")
+        sys.exit(0)
+        pass
+
+    @classmethod
+    def help(cls):
+        print(cls.help_text())
+        pass
+
+    pass
+
+
+class CSVHeader:
+    """A CSV header row handling class."""
 
     HEADER_RM_CHARS_RE = re.compile(r'[^A-Za-z_0-9]+')
-    _parser = None
-    _info_map = None
-    _common_args = None
 
-    def __init__(self, args, filename, has_header_row=True, file_progress_bar=None):
-        """Init this object."""
-        super().__init__(args, log=False)
-        self.set_log_to_file(getattr(self.args, 'do_log', False))
-        self._filename = filename
-        self._has_header_row = has_header_row
-        self._rows_read = 0
-        self._header_row = None
+    def __init__(self, parent, row, zero_based=False):
+        if not isinstance(parent, CSVReadWriteBase):
+            raise CSVException(f"CSVHeader parent must be a subclass of CSVReadWriteBase not a {type(parent).__name__}.")
+        if not isinstance(row, list):
+            raise CSVException(f"CSVHeader row must be a list, not a {type(parent).__name__}.")
+        self._parent = parent
+        self._row = None
         self._hdrs2idx = {}
+        self._selected_headers = []
         self._selected_idxs = None
-        self._fp = file_progress_bar
-        self._fh = None
-        self._started = False
-        self._loaded = False
-        self._data = None
-        self._reader = None
-        self._csv_writer = None
-        self._output_inline = getattr(self.args, 'output_inline', True)
-        self._must_match = []
-        # self._must_not_match = []
+        self._zero_based = zero_based
+        self.set_row(row)
         pass
+
+    def set_row(self, row, warn=True):
+        if (self._row is not None or self._hdrs2idx) and warn:
+            self._parent.warn(f"Re-setting header row for '{self._parent.filename}'.")
+            pass
+        self._orig_header_row = row
+        tmp_row = [self.HEADER_RM_CHARS_RE.sub('_', x) if isinstance(x, str) else x for x in row]
+        self._hdrs2idx = {}
+        self._row = []
+        for idx, header in enumerate(tmp_row):
+            header_name, num = header, -1
+            if header is None:
+                num = idx
+                header = "col"
+                header_name = f"col_{self.base26(num)}"
+                pass
+            while header_name in self._hdrs2idx:
+                num += 1
+                header_name = f"{header}_{self.base26(num)}"
+                pass
+            self._row.append(header_name)
+            self._hdrs2idx[header_name] = idx
+            pass
+        if self._parent._debug:
+            self._parent.debug(f"In set_row() for {self._parent.filename}: self._hdrs2idx={self._hdrs2idx}")
+            self._parent.debug(f"In set_row() for {self._parent.filename}: self._row={self._row}")
+            pass
+        return self
+
+    @property
+    def row(self):
+        """Get the row used to create this CSVHeaderRow object."""
+        return self._row
+
+    @property
+    def selected_headers(self):
+        """Get ."""
+        # print(f"self._selected_headers={self._selected_headers}")
+        return self._selected_headers
 
     @property
     def hdrs2idx(self):
         """Get hdrs2idx."""
         return self._hdrs2idx
 
-    @property
-    def header_row(self):
-        """Get header_row."""
-        if self._header_row is None:
-            self.load_header_row()
-            pass
-        return self._header_row
-
-    def add_must_match(self, criteria):
-        self._must_match.append(CSVCriteria(self, criteria, False, self.args.missing_error))
-        pass
-
-    def set_has_header_row(self, value):
-        self._has_header_row = bool(value)
-        return self
-
-    def set_file_progress_bar(self, file_progress_bar):
-        if not isinstance(file_progress_bar, FileProgressBar):
-            return self.exception(f"'file_progress_bar' (of type {type(file_progress_bar).__name__} is not a FileProgressBar.")
-        self._fp = file_progress_bar
-        return self
-
-    def _load_header_row(self):
-        if not self._has_header_row or self._header_row:
-            return self
-        self.set_header_row(next(self.csv_reader))
-        return self
-
-    @property
-    def csv_reader(self):
-        if not self._reader:
-            self._reader = csv.reader(self.fh)
-            pass
-        return self._reader
-
-    @property
-    def csv_writer(self):
-        if not self._csv_writer:
-            self._csv_writer = csv.writer(sys.stdout)
-            pass
-        return self._csv_writer
-
-    @property
-    def fh(self):
-        """Get the file handle."""
-        if self._fh is None:
-            if self._fp is None:
-                # self._fp = FileProgressBar(self.filename, self)
-                if self.filename == "-":
-                    self._fp = sys.stdin
-                    self._fh = self._fp
-                    if self.args.debug_on:
-                        sys.stderr.write("Reading from STDIN")
-                        sys.stderr.flush()
-                        pass
-                else:
-                    self._fp = open(self.filename, 'r')
-                    self._fh = self._fp
-                    pass
-            else:
-                self._fh = self._fp.reader_notell()
-                pass
-            if self.args.skip_input_rows:
-                if self.args.skip_input_rows < 0:
-                    raise ValueError(f"Cannot have a negative value to skip input rows (skip_input_rows={self.args.skip_input_rows}).")
-                num = 0
-                while num < self.args.skip_input_rows:
-                    if self._fh.readline() is None:
-                        break
-                    num += 1
-                    pass
-                pass
-            pass
-        return self._fh
-
-    def _get_input_row(self, row, is_header=False):
-        if self._must_match and not is_header:
-            for m in self._must_match:
-                if not m.check(row):
-                    return None
-                pass
-            pass
-        if self._csv_writer:
-            try:
-                return self.get_selected_cols(row)
-            except BrokenPipeError:
-                sys.exit(1)
-                pass
-            pass
-        else:
-            return self.get_selected_cols(row)
-            pass
-        pass
-
-    def _handle_input_row(self, row, is_header=False):
-        row = self._get_input_row(row, is_header)
-        if row:
-            self._after_starting_output_row_count += 1
-            if self.args.skip_output_rows and self._after_starting_output_row_count < self.args.skip_output_rows:
-                return self
-            try:
-                self._csv_writer.writerow(row)
-            except BrokenPipeError:
-                # Happens if piping to head for example
-                sys.exit(1)
-                pass
-            pass
-        return self
-
-    @property
-    def data(self):
-        """Get the data - WARNING, loads all data first."""
-        if not self._loaded:
-            self.load()
-            pass
-        return self._data
-
-    @property
-    def rows(self):
-        """Get a row iterator that does not load all the data first."""
-        if self._loaded:
-            return None
-        for row in self.csv_reader:
-            row = self._get_input_row(row)
-            if row:
-                yield row
-                pass
-            pass
-        return None
-
-    def load(self):
-        """Load the data form the file."""
-        if self._loaded:
-            return self
-        self._before_starting_output_row_count = -1
-        self._before_starting_input_row_count = 0
-        self._after_starting_output_row_count = 0
-        self._after_starting_input_row_count = 0
-        if self._data is None:
-            self._data = []
-            pass
-        self._load_header_row()
-        _ = self.csv_writer if self._output_inline else None
-        self._handle_input_row(self.header_row, is_header=True)
-        for row in self.csv_reader:
-            self._before_starting_output_row_count += 1
-            if self.args.skip_output_rows and self._before_starting_output_row_count < self.args.skip_output_rows:
-                continue
-            self._handle_input_row(row)
-            if self.args.max_output_rows and self._after_starting_output_row_count > self.args.max_output_rows:
-                break
-            if self.args.max_input_rows and self._after_starting_input_row_count > self.args.max_input_rows:
-                break
-            pass
-        self._loaded = True
-        return self
-
     def get_display_width(self, width=None):
         """Get the width in number or chars of the current display."""
         if width is not None:
-            self.debug(f"get_display_width(): returning provided {width}")
+            # self.debug(f"get_display_width(): returning provided {width}")
             return width
-        if hasattr(self.args, 'display_width') and self.args.display_width is not None:
-            self.debug(f"get_display_width({width}): returning self.args.display_width={self.args.display_width}")
-            return self.args.display_width
+        if hasattr(self._parent.args, 'display_width') and self._parent.args.display_width is not None:
+            # self.debug(f"get_display_width({width}): returning self._parent.args.display_width={self._parent.args.display_width}")
+            return self._parent.args.display_width
         try:
             import console
             (width, height) = console.getTerminalSize()
-            self.debug(f"get_display_width(): console.getTerminalSize() returned {width}")
+            # self.debug(f"get_display_width(): console.getTerminalSize() returned {width}")
             return width
         except Exception:
             pass
         width = os.popen('tput cols', 'r').read()
         if width:
-            self.debug(f"get_display_width(): returning tput cols = {width}")
+            # self.debug(f"get_display_width(): returning tput cols = {width}")
             return int(width)
         width = int(os.getenv('COLUMNS', 122))
-        self.debug(f"get_display_width(): returning int(os.getenv('COLUMNS', 122)) = {width}")
+        # self.debug(f"get_display_width(): returning int(os.getenv('COLUMNS', 122)) = {width}")
         return width
 
-    def get_header_info_list(self, header_list=None, headers_like=None, show_missing=False):
+    def get_info_list(self, header_list=None, headers_like=None, show_missing=False):
         """Get the list of strings with idx: header information."""
-        header_list = self.header_row if header_list is None else header_list
+        header_list = self._row if header_list is None else header_list
         headers_like = headers_like.lower() if headers_like else headers_like
         new_headers, max_idx_width, max_header_width, last_idx = [], 0, 0, None
         for idx, header in enumerate(header_list):
@@ -564,7 +497,11 @@ class CSVFileHandler(ProcInfo):
             if show_missing and last_idx is not None and last_idx + 1 != idx:
                 new_headers.append("-,-")
                 pass
-            new_headers.append(f"{idx},{header}")
+            if self._zero_based:
+                new_headers.append(f"{idx},{header}")
+            else:
+                new_headers.append(f"{idx+1},{header}")
+                pass
             header_width = len(header)
             if header_width > max_header_width:
                 max_header_width = header_width
@@ -579,17 +516,13 @@ class CSVFileHandler(ProcInfo):
             idx, header = header_info.split(",", 1)
             header_list.append(f"%{max_idx_width}s: %s" % (idx, header))
             pass
-        if self.args.debug_on:
-            self.debug(f"header_list={header_list}")
-            self.debug(f"  max_idx_width={max_idx_width}, max_header_width={max_header_width}")
-            pass
         return header_list, max_idx_width, max_header_width
 
-    def get_header_info_text(self, header_list=None, headers_like=None, show_missing=False, in_cols=True, width=None, min_rows=20):
+    def get_info_text(self, header_list=None, headers_like=None, show_missing=False, in_cols=True, width=None, min_rows=20):
         """Get a list of the header columns."""
         width = self.get_display_width(width)
         header_info_list, max_idx_width, max_header_width = \
-            self.get_header_info_list(header_list=header_list, headers_like=headers_like, show_missing=show_missing)
+            self.get_info_list(header_list=header_list, headers_like=headers_like, show_missing=show_missing)
         if len(header_info_list) < min_rows:
             return "\n".join(header_info_list)
         if not in_cols:
@@ -601,13 +534,6 @@ class CSVFileHandler(ProcInfo):
         header_info_width = max_idx_width + max_header_width + 4
         ncols = int(width / header_info_width)
         nrows = math.ceil(len(header_info_list) / ncols)
-        if self.args.debug_on:
-            self.debug(f"get_header_info_text()")
-            # self.debug(f"header_info_list={header_info_list}")
-            self.debug(f"  display_width={width}")
-            self.debug(f"  ncols={ncols}, nrows={nrows}, header_info_width={header_info_width}")
-            self.debug(f"  max_idx_width={max_idx_width}, max_header_width={max_header_width}")
-            pass
         nmissing = nrows - (len(header_info_list) % nrows)
         header_info_list = header_info_list + [''] * nmissing
         table = [header_info_list[i:i + nrows] for i in range(0, len(header_info_list), nrows)]
@@ -619,54 +545,62 @@ class CSVFileHandler(ProcInfo):
             pass
         return txt
 
-    def show_headers(self, headers_like=None, show_missing=False):
-        print(f"Headers from {self.filename}:")
-        print(self.get_header_info_text(headers_like=headers_like, show_missing=show_missing))
-        return self
-
-    def set_header_row(self, row, warn=True):
-        if (self._header_row is not None or self._hdrs2idx) and warn:
-            self.warn(f"Re-setting header row for CSVFileHandler('{self.filename}').")
+    def print(self, headers_like=None, show_missing=False, fh=sys.stdout):
+        fh.write(f"Headers from {self._parent.filename}:\n")
+        text = self.get_info_text(headers_like=headers_like, show_missing=show_missing)
+        if not text.endswith("\n"):
+            text += "\n"
             pass
-        self._orig_header_row = row
-        self._header_row = [self.HEADER_RM_CHARS_RE.sub('_', x) for x in row]
-        self._hdrs2idx = {}
-        if self._has_header_row:
-            for idx, header in enumerate(self._header_row):
-                header_name, num = header, 0
-                while header_name in self._hdrs2idx:
-                    num += 1
-                    header_name = f"{header}_{num}"
-                    pass
-                self._hdrs2idx[header_name] = idx
-                pass
-            pass
+        fh.write(text)
+        fh.flush()
         return self
 
     def hdr2idx(self, header, raise_error=True):
         """Get the index for a given header."""
+        # self.debug(f"hdr2idx(): 01 header={header}, raise_error={raise_error}, self._hdrs2idx={self._hdrs2idx}")
         if isinstance(header, int):
+            if not self._parent.args.zero_based:
+                header -= 1
+                if header < 0:
+                    raise CSVException(f"Specified column '{header + 1}' is not allowed unless using --zero-based")
+                pass
+            # self.debug(f"hdr2idx(): 02 returning {header }")
             return header
         if header in self._hdrs2idx:
+            # self.debug(f"hdr2idx(): 03 returning self._hdrs2idx[{header}] = {self._hdrs2idx[header]}")
             return self._hdrs2idx[header]
         try:
-            return int(header)
+            header = int(header) if self._parent.args.zero_based else int(header) - 1
+            if header < 0:
+                raise CSVException(f"Specified column '{header + 1}' is not allowed unless using --zero-based")
+            # self.debug(f"hdr2idx(): 04 returning {header}")
+            return header
+        except CSVException as err:
+            self._parent.exception(str(err))
+            if raise_error:
+                return None
+            pass
         except ValueError:
+            # self.debug(f"hdr2idx(): 05 failed to convert {header} to int.")
             pass
         if raise_error:
-            return self.exception(
-                f"Attempt to get the index for a non-existent header "
-                f"('{header}') for CSVFileHandler('{self.filename}')."
+            self._parent.exception(
+                f"'{self._parent.filename}' has no column / header '{header}'."
             )
+            pass
+        # self.debug(f"hdr2idx(): 06 Returning None.")
         return None
 
     def _inc_range(self, start, stop):
+        # self.debug(f"_inc_range(): 01 start={start}, stop={stop})")
         if not isinstance(start, int):
             start = self.hdr2idx(start)
             pass
+        # self.debug(f"_inc_range(): 02 start={start}, stop={stop})")
         if not isinstance(stop, int):
             stop = self.hdr2idx(stop)
             pass
+        # self.debug(f"_inc_range(): 03 start={start}, stop={stop})")
         if start == stop:
             return [start]
         if start < stop:
@@ -687,7 +621,7 @@ class CSVFileHandler(ProcInfo):
         else:
             idxs = [x for x in range(start, stop - 1, -1)]
             pass
-        return [self.header_row[i] for i in idxs]
+        return [self._row[i] for i in idxs]
 
     def _headers_to_header_list(self, header_spec, unique=False):  # noqa: C901
         """Convert a string / list / list of strings to a 1-D list of headers."""
@@ -706,37 +640,36 @@ class CSVFileHandler(ProcInfo):
         elif "-" in header_spec:
             h1, h2 = header_spec.split("-", 1)
             if "-" in h2:
-                return self.exception(
+                return self._parent.exception(
                     f"Attempt to get a 'range' from '{header_spec}' "
-                    f"which has more than one '-' for CSVFileHandler('{self.filename}')."
+                    f"which has more than one '-' for '{self._parent.filename}'."
                 )
             try:
                 return self._header_range(h1, h2)
             except ValueError:
-                return self.exception(
+                return self._parent.exception(
                     f"Attempt to get a 'range' from '{header_spec}' but I could not convert"
-                    f"one or more of 'h1' or 'h2' for CSVFileHandler('{self.filename}')."
+                    f"one or more of 'h1' or 'h2' for '{self._parent.filename}'."
                 )
             pass
         try:
             return [int(header_spec)]
         except ValueError:
             pass
-        self.show_headers()
-        if self.args.debug_on:
-            print(f"header_spec={header_spec}")
-            print(f"self._header_row={self._header_row}")
-            print(f"self._hdrs2idx={self._hdrs2idx}")
+        self.print()
+        if self._parent.args.debug_on:
+            # self.debug(f"header_spec={header_spec}")
+            # self.debug(f"self._row={self._row}")
+            # self.debug(f"self._hdrs2idx={self._hdrs2idx}")
             pass
         # self.fatal(
-        raise ValueError(
+        raise CSVException(
             f"Attempt to get the index for a non-existent header "
-            f"('{header_spec}') for CSVFileHandler('{self.filename}')."
+            f"('{header_spec}') for '{self._parent.filename}'."
         )
 
     def headers_to_header_list(self, header_spec, unique=False):  # noqa: C901
         """Convert a string / list / list of strings to a 1-D list of headers."""
-        self.load_header_row()
         header_list = self._headers_to_header_list(header_spec)
         if not unique:
             return header_list
@@ -781,38 +714,81 @@ class CSVFileHandler(ProcInfo):
         elif "-" in header:
             h1, h2 = header.split("-", 1)
             if "-" in h2:
-                return self.exception(
+                return self._parent.exception(
                     f"Attempt to get a 'range' from '{header}' "
-                    f"which has more than one '-' for CSVFileHandler('{self.filename}')."
+                    f"which has more than one '-' for '{self._parent.filename}'."
                 )
             try:
+                # self.debug(f"headers_to_indexs() h1={h1}, h2={h2}")
                 return self._inc_range(h1, h2)
             except ValueError:
-                return self.exception(
+                return self._parent.exception(
                     f"Attempt to get a 'range' from '{header}' but I could not convert"
-                    f"one or more of 'h1' or 'h2' for CSVFileHandler('{self.filename}')."
+                    f"one or more of 'h1' or 'h2' for '{self._parent.filename}'."
                 )
             pass
         try:
             return [int(header)]
         except ValueError:
             pass
-        self.show_headers()
-        self.fatal(
+        self.print()
+        self._parent.fatal(
             f"Attempt to get the index for a non-existent header "
-            f"('{header}') for CSVFileHandler('{self.filename}')."
+            f"('{header}') for '{self._parent.filename}'."
         )
+        pass
 
-    def load_header_row(self):
-        """Load the header row from the CSV file."""
-        if not self._header_row:
-            self._load_header_row()
-        return self
+    def base26(self, num):
+        """Translate a number to aa ab ac format."""
+        digits = "abcdefghijklmnopqrstuvwxyz"
+        b = len(digits)
+        if num == 0:
+            return digits[0]
+        if num < b:
+            return digits[num]
+        return self.base26(num // b) + digits[num % b]
+
+    def _unused_header(self, idx, name, first_num=False):
+        if first_num:
+            num = 0
+            header = f"{name}_a"
+        else:
+            num = -1
+            header = f"{name}"
+            pass
+        while header in self._hdrs2idx:
+            num += 1
+            header = f"{name}_{self.base26(num)}"
+            if num > 100000:
+                raise CSVException(f"Something when seriously wrong. I could not find an unused column name. Please report this bug.")
+            pass
+        self._hdrs2idx[header] = idx
+        pass
 
     def select_headers(self, headers_spec):
         """Select headers for processing."""
-        self._load_header_row()
         self._selected_idxs = self.headers_to_indexs(headers_spec)
+        if self._parent.has_header_row:
+            # Find indexes that don't exist and "fill" the headers out.
+            max_selected_idx = max(self._selected_idxs)
+            max_idx = len(self._row) - 1
+            used_headers = {}
+            for header in self._row:
+                used_headers[header] = 1
+                pass
+            if max_selected_idx > max_idx:
+                self._row += [None] * (max_selected_idx - max_idx)
+                pass
+            for idx in range(len(self._row)):
+                header = self._row[idx]
+                if header is None:
+                    header = self._unused_header(idx, "col", first_num=1)
+                    self._row[idx] = header
+                    pass
+                pass
+            pass
+        self._selected_headers = [self._row[x] for x in self._selected_idxs]
+        self._parent.debug(f"self._row={self._row}")
         return self
 
     def get_cols(self, indexs, row):
@@ -821,7 +797,7 @@ class CSVFileHandler(ProcInfo):
         max_idx = len(row) - 1
         for i in indexs:
             if i > max_idx:
-                if self.args.missing_error:
+                if self._parent.args.missing_error:
                     raise IndexError(f"Cannot access index {i} for row {row}.")
                 new_row.append(None)
             else:
@@ -840,61 +816,501 @@ class CSVFileHandler(ProcInfo):
         """Get had_header_row."""
         return self._had_header_row
 
+    pass
+
+
+class CSVReadWriteBase(ProcInfo):
+    """A base class for both reader and writer since they share a lot of stuff."""
+
+    def __init__(self, args, filename, has_header=True, file_progress_bar=None, skip_in=0, skip_out=0, max_in=0, max_out=0, keep_arr=False):
+        """Init this class."""
+        super().__init__(args, log=False)
+        self.set_log_to_file(getattr(self.args, 'do_log', False))
+        self._filename = filename
+        self._fp = file_progress_bar
+        self._fh = None
+        self._has_header = has_header
+        self._num_rows_in = 0
+        self._num_rows_out = 0
+        self._finished = False
+        self._header = None
+        self._skip_in = skip_in
+        self._skip_out = skip_out
+        self._max_out = max_out
+        self._max_in = max_in
+        self._keep_empty_in = getattr(self.args, 'keep_empty_in', True)
+        self._keep_empty_out = getattr(self.args, 'keep_empty_out', True)
+        self._must_match = []
+        self._first_row = None
+        if keep_arr:
+            self._rows_arr = []
+        else:
+            self._rows_arr = None
+            pass
+        pass
+
+    @property
+    def has_header_row(self):
+        """Get if this has a header row."""
+        return self._has_header
+
+    def _not_after(self, attr, val, when='start', req_type=None, test_neg=False):
+        if when == 'start':
+            check_val = self.started
+        elif when == 'finish':
+            check_val = self.finished
+        else:
+            raise CSVException(
+                f"Coding error: Did not undertand 'when' of value '{when}'. Please report this bug."
+            )
+        if check_val:
+            if self.finished:
+                raise CSVException(
+                    f"Cannot set {attr} after we have {when}ed processing the file. "
+                    f"We have already finished processing all {self.num_rows_in} lines from {self.filename}."
+                )
+            else:
+                raise CSVException(
+                    f"Cannot set {attr} after we have {when}ed processing the file. "
+                    f"We have already read {self.num_rows_in} lines from {self.filename}."
+                )
+            pass
+        if req_type is not None and not isinstance(val, req_type):
+            raise CSVException(
+                f"The attribute {attr} must be of type {req_type.__name__}, "
+                f"we got a {type(val).__name__} in stead."
+            )
+        if test_neg and val < 0:
+            raise CSVException(
+                f"Cannot set {attr} to a negative value ({val}). "
+            )
+        return val
+
     @property
     def filename(self):
         """Get the filename."""
         return self._filename
 
-    @staticmethod
-    def help_criteria():
-        print(f"""Generally:
-    FIRST_THING COMPARISON SECOND_THING
-    FIRST_THING [!]FUNCTION( SECOND_THING )
-Where:
-FIRST_THING if enclosed in double or single quotes is considered s string
-    leteral, if it's the name of a column header, it refers to the contents
-    of that column, and if it's an integer it is interpreted as potentially
-    being the index (starting at zero) of a column.
-SECOND_THING is much like FIRST_THING, except that if it is a number,
-    whether a float or and integer, it is assumed to be a numeric literal
-    in stead of a column index.
-COMPARISON is one of =, ==, >, <, >=, <=, !=, ~=, or ~!
-FUNCTION is one of {', '.join(sorted(CSVCriteria.SPECIAL_FUNCS_MAPPER.keys()))}
-a "!" (without quote) in front of FUNCTION does the opposite.
+    def set_header(self, row=None):
+        """Set the CSVHeader."""
+        if self._header is not None:
+            raise CSVException(f"Cannot call set_header() after having already set the header.")
+        if row:
+            if isinstance(row, CSVHeader):
+                self._header = row
+            else:
+                self._header = CSVHeader(self, row)
+                pass
+        elif self._has_header:
+            first_row = self.get_first_row()
+            self._header = CSVHeader(self, first_row)
+            pass
+        return self._header
 
-Examples:
--m 'col1 = "foo"'
-    Rows where the contents of col1 are equal to "foo". Uses string
-    comparison.
--m 'col1 = col2'
-    Rows where the contents of col1 are equal to the contents of colu2. Uses
-    string comparison.
--m 'col1 = 0' or -m 'col1 = 0.0'
-    Rows where the numeric contents of col1 are equal to 0. Non numeric values
-    will not match.
--m 'col1 != "foo"'
-    Rows where the contents of col1 are not equal to "foo". Uses string
-    comparison.
--m 'col1 != 0' or -m 'col1 != 0.0'
-    Rows where the numeric contents of col1 are not equal to 0. Non numeric
-    values will match.
--m 'col1 contains( "foo" )'
-    Rows where the contents of col1 contain the string "foo". Uses string
-    comparison.
--m 'col1 !contains( "foo" )'
-    Rows where the contents of col1 do not contain the string "foo". Uses
-    string comparison.
--m 'col1 contains( col2 )'
-    Rows where the contents of col1 contain the contents of col2. Uses
-    string comparison.
--m 'col1 startswith( "foo" )'
-    Rows where the contents of col1 start with the string "foo". Uses
-    string comparison.
--m 'col1 endswith( "foo" )'
-    Rows where the contents of col1 end with the string "foo". Uses string
-    comparison.""")
-        sys.exit(0)
+    @property
+    def header(self):
+        """Get the CSVHeader."""
+        if self._header is None and self._has_header:
+            self._header = self.set_header()
+            pass
+        return self._header
+
+    @header.setter
+    def header(self, val):
+        """Set the CSVHeader."""
+        self._not_after('header', val, 'start', CSVHeader)
         pass
+
+    @property
+    def keep_row_arr(self):
+        """Get if we are keeping a copy of the rows as an array for later use."""
+        return self._row_arr is not None
+
+    @property
+    def started(self):
+        """Get if we've started processing alredy."""
+        return self._num_rows_in > 0
+
+    @keep_row_arr.setter
+    def keep_row_arr(self, val):
+        """Set if we are keeping a copy of the rows as an array for later use."""
+        if not isinstance(val, bool):
+            raise CSVException(f"{val} is not a boolean value.")
+        if self.started:
+            raise CSVException(f"Cannot set keep_row_arr to {val} after we've already started processing the CSV.")
+        if val and self._row_arr is not None:
+            raise CSVException(f"Cannot set keep_row_arr to {val} after we've already started keeping the rows.")
+        self._row_arr = []
+        pass
+
+    @property
+    def skip_out(self):
+        """Get the number of rows/lines to skip in output. 0 means none."""
+        return self._skip_out
+
+    @skip_out.setter
+    def skip_out(self, val):
+        """Set the number of rows/lines to skip in output. 0 means none."""
+        self._not_after('skip_out', val, 'start', int, True)
+        pass
+
+    @property
+    def skip_in(self):
+        """Get the number of rows/lines to skip in input. 0 means none."""
+        return self._skip_in
+
+    @skip_in.setter
+    def skip_in(self, val):
+        """Set the number of rows/lines to skip in input. 0 means none."""
+        self._not_after('skip_in', val, 'start', int, True)
+        pass
+
+    @property
+    def max_in(self):
+        """Get the maximum number of rows/lines to process on input. 0 means all."""
+        return self._max_in
+
+    @max_in.setter
+    def max_in(self, val):
+        """Set the maximum number of rows/lines to process on input. 0 means all."""
+        self._not_after('max_in', val, 'start', int, True)
+        pass
+
+    @property
+    def max_out(self):
+        """Get the maximum number of rows/lines to return / output. 0 means all."""
+        return self._max_out
+
+    @max_out.setter
+    def max_out(self, val):
+        """Set the maximum number of rows/lines to return / outout. 0 means all."""
+        self._not_after('max_out', val, 'start', int, True)
+        pass
+
+    @property
+    def keep_empty_in(self):
+        """Get if we're keeping input lines/rows that are empty."""
+        return self._keep_empty_in
+
+    @keep_empty_in.setter
+    def keep_empty_in(self, val):
+        """Set if we're keeping input lines/rows that are empty."""
+        self._not_after_start('keep_empty_in', val, 'start', bool)
+        pass
+
+    @property
+    def keep_empty_out(self):
+        """Get if we're keeping output lines/rows that are empty."""
+        return self._keep_empty_out
+
+    @keep_empty_out.setter
+    def keep_empty_out(self, val):
+        """Set if we're keeping output lines/rows that are empty."""
+        self._not_after('keep_empty_out', val, 'start', bool)
+        pass
+
+    @property
+    def num_rows_in(self):
+        """Get num_rows_in."""
+        return self._num_rows_in
+
+    @property
+    def num_rows_out(self):
+        """Get num_rows_out."""
+        return self._num_rows_out
+
+    @property
+    def finished(self):
+        """Get if we've finished processing already."""
+        return self._finished
+
+    def _set_stderr_stdin(self):
+        if self._file_open_param == 'r':
+            self._fh = sys.stdin
+            name = "STDIN"
+            action = "read from"
+        elif self._file_open_param == 'w':
+            self._fh = sys.stdout
+            name = "STDOUT"
+            action = "write to"
+        else:
+            raise CSVException(
+                f"Coding error: self._file_open_param is {self._file_open_param} and I don't understand that."
+            )
+        if os.path.exists(self.filename):
+            raise CSVException(
+                f"A file or directory named '{self.filename}' exists. "
+                f"I don't know if you want to {action} that or {action} {name}. "
+                f"If you want to {action} the a file with name {self.filename}, use the full path. "
+                f"If you want to {action} {name}, maybe run from a different directory?"
+            )
+        self._fp = self._fh
+        if self.args.debug_on:
+            self.debug(f"{action.capitalize()} STDIN")
+            pass
+        pass
+
+    def _set_fh(self):
+        if self._fp is None:
+            if self.filename == "-" or self.filename == "STDIN" or self.filename == "STDOUT":
+                return self._set_stderr_stdin()
+            self._fp = open(self.filename, 'r')
+            self._fh = self._fp
+            pass
+        else:
+            self._fh = self._fp.reader_notell()
+            pass
+        pass
+
+    @property
+    def fh(self):
+        """Get the file handle."""
+        if self._fh is None:
+            self._set_fh()
+            pass
+        return self._fh
+
+    def add_must_match(self, match_spec):
+        """Add a criteria that a row must match to be included."""
+        if isinstance(match_spec, list):
+            for m in match_spec:
+                self.add_must_match(m)
+                pass
+            return self
+        self._must_match.append(CSVRowCriteria(self, match_spec, False, self.args.missing_error))
+        return self
+
+    def _check_row_ok(self, row):
+        if not self._must_match:
+            return True
+        for m in self._must_match:
+            if not m.check(row):
+                return False
+            pass
+        return True
+
+    pass
+
+
+class CSVWriter(CSVReadWriteBase):
+    """A special class of CSV writer."""
+    _file_open_param = 'w'
+
+    def __init__(self, args, filename, has_header=True, file_progress_bar=None, skip_in=0, skip_out=0, max_in=0, max_out=0, keep_arr=False):
+        super().__init__(args, filename, has_header, file_progress_bar, skip_in, skip_out, max_in, max_out, keep_arr)
+        self._writer = None
+        self._remaining_skip_out = self.args.skip_output_rows
+        pass
+
+    def writerow(self, row):
+        if self._remaining_skip_out > 0:
+            self._remaining_skip_out -= 1
+            return True
+        if self._writer is None:
+            self._writer = csv.writer(self.fh)
+            pass
+        if self.args.max_output_rows > 0:
+            if self._num_rows_out >= self.args.max_output_rows:
+                return False
+            pass
+        if not self._num_rows_out and self._has_header:
+            self._writer.writerow(self._header.row)
+            pass
+        self._num_rows_out += 1
+        if not self.args.keep_empty_out:
+            has = False
+            for x in row:
+                if x is not None or x != "":
+                    has = True
+                    break
+                pass
+            if not has:
+                return True
+            pass
+        self._writer.writerow(row)
+        return True
+
+    pass
+
+
+class CSVReader(CSVReadWriteBase):
+    """A special class of CSV reader."""
+    _file_open_param = 'r'
+
+    def __init__(self, args, filename, has_header=True, file_progress_bar=None, skip_in=0, skip_out=0, max_in=0, max_out=0, keep_arr=False):
+        super().__init__(args, filename, has_header, file_progress_bar, skip_in, skip_out, max_in, max_out, keep_arr)
+        self._reader = None
+        self._remaining_skip_in = self._skip_in
+        pass
+
+    @property
+    def reader(self):
+        if not self._reader:
+            self._reader = csv.reader(self.fh)
+            pass
+        return self._reader
+
+    def get_first_row(self):
+        if self._first_row is not None:
+            return self._first_row
+        for row in self.reader:
+            # If we're supposed to skip lines/rows, do so before we do anything
+            # else.
+            while self._remaining_skip_in > 0:
+                row = next(self._reader)
+                self._remaining_skip_in -= 1
+                pass
+            if not row and not self._keep_empty_in:
+                continue
+            self._first_row = row
+            break
+        return self._first_row
+
+    @property  # noqa C901
+    def rows(self):
+        """Get a generic read or write row iterator that does not load all the data first."""
+        # If we've already finished loading / processing this CSV, then
+        if self._finished:
+            # If we did not "save" the rows, there is nothing we can do.
+            if self._rows_arr is None:
+                raise CSVException(f"Cannot iterate over rows after this is finished.")
+            # If we saved the rows, we can iterate over them again!
+            for row in self._rows_arr:
+                yield row
+                pass
+            return None
+        for row in self.reader:
+            # If we're skipping empty input rows, skip this.
+            if not row and not self._keep_empty_in:
+                continue
+            # Count this input row
+            self._num_rows_in += 1
+            # If we've hit the max number of input rows, terminate
+            # the iteration.
+            if self._max_in > 0 and self._num_rows_in > self._max_in:
+                break
+            # Is this row OK to count?
+            if not self._check_row_ok(row):
+                continue
+            # If the row is not empty OR we keep empty rows, count it and
+            # "return" it during the iteration.
+            if row or self._keep_empty_out:
+                # Continue skipping input lines if we're supposed to
+                if self._remaining_skip_in > 0:
+                    self._remaining_skip_in -= 1
+                    continue
+                self._num_rows_out += 1
+                # If we've hit the max number of rows to output, stop
+                if self._max_out > 0 and self._num_rows_out > self._max_out:
+                    break
+                # TODO: Should create the columns needed here.
+
+                # Make the row contain only the selected columns, but only if
+                # this is not the header row, since we can't select columns
+                # until we have the header row (if any).
+                row = self._header.get_selected_cols(row)
+                # If self._rows_arr is not None it means we shold "save' the
+                # rows for possible later iteration
+                if self._rows_arr is not None:
+                    self._rows_arr.append(row)
+                    pass
+                yield row
+                pass
+            pass
+        # Mark processing as finished
+        self._finished = True
+        return None
+
+    pass
+
+
+class CSVProcessor(ProcInfo):
+    """A convenience calss for dealing with CSV files / data."""
+
+    _parser = None
+    _info_map = None
+    _common_args = None
+
+    def __init__(self, args, filenames, has_header_row=True, file_progress_bar=False):
+        """Init this object."""
+        super().__init__(args, log=getattr(args, 'do_log', False))
+        self._mf = None
+        if isinstance(filenames, str):
+            filenames = [filenames]
+        elif not isinstance(filenames, list):
+            raise ValueError(f"{filenames} is neither a string nor a list.")
+        self._files = filenames
+        self._fpbs = [None for x in self._files]
+        if file_progress_bar is True:
+            self._mf = MultiFileProgress(filenames)
+            self._files = self._mf.files
+            self._fpbs = [x for x in self._mf.file_progress_iterator()]
+        elif isinstance(file_progress_bar, FileProgressBar):
+            if len(filenames) > 1:
+                raise ValueError(
+                    f"FileProgressBar only works with one file, but {len(filenames)} were provided. "
+                    f"Maybe use a MultiFileProgress in stead?"
+                )
+            self._fpbs = [file_progress_bar]
+            pass
+        elif file_progress_bar is not False:
+            raise ValueError(f"file_progress_bar must be one of True, False or a FileProgressBar() object, not {file_progress_bar}.")
+        self._readers = []
+        for idx, filename in enumerate(self._files):
+            fpb = self._fpbs[idx]
+            reader = CSVReader(self.args, filename, has_header=has_header_row, file_progress_bar=fpb)
+            self._readers.append(reader)
+            pass
+        pass
+
+    @property
+    def readers(self):
+        return self._readers
+
+    def select_headers(self, header_spec):
+        for reader in self._readers:
+            reader.header.select_headers(header_spec)
+            pass
+        return self
+
+    def set_output(self, filename, header_spec):
+        self._writer = CSVWriter(
+            self.args,
+            filename,
+            has_header=getattr(self.args, 'output_header', True),
+            file_progress_bar=None,
+            skip_in=0,
+            skip_out=getattr(self.args, 'skip_output_rows', 0),
+            max_in=getattr(self.args, 'max_input_rows', 0),
+            max_out=0,
+            keep_arr=False,
+        )
+        # print(self._writer)
+        row = self._readers[0].header.selected_headers
+        header = CSVHeader(self._writer, row)
+        self._writer.set_header(header)
+        return self
+
+    @property
+    def rows(self):
+        for reader in self._readers:
+            for row in reader.rows:
+                yield row
+                pass
+            pass
+        pass
+
+    def process(self):
+        for row in self.rows:
+            self._writer.writerow(row)
+            pass
+        pass
+
+    def add_must_match(self, match_spec):
+        for reader in self._readers:
+            reader.add_must_match(match_spec)
+            pass
+        return self
 
     @staticmethod
     def help_create():
@@ -944,19 +1360,21 @@ Examples:
             parser.add_argument('files', default=[], nargs='+', help="Files to process. If this is a directory, process all files in the directory.")  # noqa: E501
             pass
         parser.add_argument('--debug', default=False, action='store_true', dest='debug_on', help="Turn debugging on.")  # noqa: E501
+        parser.add_argument('--run-self-tests', default=False, action='store_true', dest='run_self_tests', help="Run self-tests, if any.")  # noqa: E501
         parser.add_argument('-H', '--show-headers', default=False, action='store_true', dest='show_headers', help="Show the CSV headers and exit.")  # noqa: E501
+        parser.add_argument('-Z', '--zero-based', default=False, action='store_true', dest='zero_based', help="Use zero-based indexing.")  # noqa: E501
         parser.add_argument('-HL', '--show-headers-like', default=False, dest='headers_like', help="Show the CSV headers that contain the string (case insensitive).")  # noqa: E501
-        parser.add_argument('-c', '--columns', default=[], action='append', dest='columns', help="The columns to use from the CSV.")  # noqa: E501
+        parser.add_argument('-c', '--columns', default=[], action='append', dest='input_columns', help="The columns to use from the CSV.")  # noqa: E501
         parser.add_argument('-cr', '--create-column', default=[], action='append', dest='created_columns', help="Create a mew column based on the specification (try -i create).")  # noqa: E501
         parser.add_argument('-dw', '--display-width', default=None, dest='display_width', type=int, help="Specify the width (in number of characters) of the screen. Used to display information. I'll do my best to guess using the $COLUMNS environment variable.")  # noqa: E501
-        parser.add_argument('-mir', '--max-input-rows', default=0, dest='max_input_rows', type=int, help="Stop processing after this number of rows while reading input.")  # noqa: E501
-        parser.add_argument('-mor', '--max-output-rows', default=0, dest='max_output_rows', type=int, help="Stop processing after this number of rows while reading output.")  # noqa: E501
-        parser.add_argument('-sir', '--skip-input-rows', default=0, dest='skip_input_rows', type=int, help="Skip these number of rows while reading input. Useful if the header row and data do not start on the first line")  # noqa: E501
-        parser.add_argument('-sor', '--skip-ouptut-rows', default=0, dest='skip_output_rows', type=int, help="Skip these number of ouptut rows.")  # noqa: E501
         parser.add_argument('-i', '--info', choices=sorted(cls._info_map.keys()), dest="info", help='Get additional information on an argument or command.')
         parser.add_argument('-m', '--must-match', default=[], action='append', dest='must_match', help="Include only rows that match the provided criteria (try -i match).")  # noqa: E501
-        parser.add_argument('-o', '--output-file', default=None, dest='output_file', help="Save to this output file. If this is '-' or none is provided, output to STDOUT.")  # noqa: E501
+        parser.add_argument('-mir', '--max-input-rows', default=0, dest='max_input_rows', type=int, help="Stop processing after this number of rows while reading input.")  # noqa: E501
+        parser.add_argument('-mor', '--max-output-rows', default=0, dest='max_output_rows', type=int, help="Stop processing after this number of rows while reading output.")  # noqa: E501
+        parser.add_argument('-o', '--output-file', default="STDOUT", dest='output_file', help="Save to this output file. If this is '-' or none is provided, output to STDOUT.")  # noqa: E501
         parser.add_argument('-q', '--quiet', default=0, dest='quiet', action='count', help="Decrease verbosity. Can have multiple.")  # noqa: E501
+        parser.add_argument('-sir', '--skip-input-rows', default=0, dest='skip_input_rows', type=int, help="Skip these number of rows while reading input. Useful if the header row and data do not start on the first line")  # noqa: E501
+        parser.add_argument('-sor', '--skip-ouptut-rows', default=0, dest='skip_output_rows', type=int, help="Skip these number of ouptut rows.")  # noqa: E501
         parser.add_argument('-v', '--verbose', default=0, dest='verbosity', action='count', help="Increase verbosity. Can have multiple.")  # noqa: E501
         ProcInfo.set_argparse_parser(parser)
         tog = ProcInfo.toggler
@@ -964,6 +1382,8 @@ Examples:
         tog(['-log'], "Log information to a log file.", False, 'do_log')  # noqa: E501
         tog(['-inline'], "Output immediately.", True, 'output_inline')  # noqa: E501
         tog(['-show-skipped'], "show skipped indexes shen using -L.", False, 'show_skipped_headers')  # noqa: E501
+        tog(['kei', '--keep-empty-input'], "Keep empty rows read from input.", True, 'keep_empty_in')  # noqa: E501
+        tog(['keo', '--keep-empty-output'], "Keep empty rows in output.", True, 'keep_empty_out')  # noqa: E501
         cls._parser = parser
         return cls._parser
 
@@ -987,40 +1407,33 @@ Examples:
             pass
         return args
 
-    @staticmethod
-    def main():
+    @classmethod
+    def main(cls):
         """Do the main event."""
-        args = CSVFileHandler.parse_args()
-        for filename in args.files:
-            c = CSVFileHandler(args, filename).select_headers(args.columns)
-            for criteria in args.must_match:
-                c.add_must_match(criteria)
+        args = CSVProcessor.parse_args()
+        c = CSVProcessor(args, args.files, has_header_row=True)
+        if getattr(args, 'run_self_tests', False):
+            return cls.run_self_tests()
+        if args.show_headers or args.headers_like:
+            for reader in c.readers:
+                reader.header.print(args.headers_like, args.show_skipped_headers)
                 pass
-            # for criteria in args.must_not_match:
-            #     c.add_must_not_match(criteria)
-            #     pass
-            if args.show_headers or args.headers_like:
-                c.show_headers(args.headers_like, args.show_skipped_headers)
-            else:
-                c.load()
-                writer = csv.writer(sys.stdout)
-                for row in c.data:
-                    writer.writerow(row)
-                    pass
-                pass
+            sys.exit(0)
             pass
+        c.add_must_match(args.must_match).select_headers(args.input_columns)
+        c.set_output(args.output_file, args.input_columns).process()
         pass
     pass
 
 
 # Put here because syntax checkers have a problem with it being defiend inside the class.
-CSVFileHandler._info_map = {
-    "create": CSVFileHandler.help_create,
-    "match": CSVFileHandler.help_criteria,
+CSVProcessor._info_map = {
+    "create": CSVProcessor.help_create,
+    "match": CSVRowCriteria.help,
 }
 
 
 if __name__ == "__main__":
-    CSVFileHandler.main()
+    CSVProcessor.main()
     sys.exit(0)
     pass

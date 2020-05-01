@@ -403,7 +403,7 @@ class CSVHeader:
 
     HEADER_RM_CHARS_RE = re.compile(r'[^A-Za-z_0-9]+')
 
-    def __init__(self, parent, row, zero_based=False):
+    def __init__(self, parent: "CSVReadWriteBase", row: list, zero_based: bool = False) -> None:
         if not isinstance(parent, CSVReadWriteBase):
             raise CSVException(f"CSVHeader parent must be a subclass of CSVReadWriteBase not a {type(parent).__name__}.")
         if not isinstance(row, list):
@@ -559,7 +559,7 @@ class CSVHeader:
         """Get the index for a given header."""
         # self.debug(f"hdr2idx(): 01 header={header}, raise_error={raise_error}, self._hdrs2idx={self._hdrs2idx}")
         if isinstance(header, int):
-            if not self._parent.args.zero_based:
+            if not getattr(self._parent.args, 'zero_based', False):
                 header -= 1
                 if header < 0:
                     raise CSVException(f"Specified column '{header + 1}' is not allowed unless using --zero-based")
@@ -570,7 +570,7 @@ class CSVHeader:
             # self.debug(f"hdr2idx(): 03 returning self._hdrs2idx[{header}] = {self._hdrs2idx[header]}")
             return self._hdrs2idx[header]
         try:
-            header = int(header) if self._parent.args.zero_based else int(header) - 1
+            header = int(header) if getattr(self._parent.args, 'zero_based', False) else int(header) - 1
             if header < 0:
                 raise CSVException(f"Specified column '{header + 1}' is not allowed unless using --zero-based")
             # self.debug(f"hdr2idx(): 04 returning {header}")
@@ -768,7 +768,11 @@ class CSVHeader:
     def select_headers(self, headers_spec):
         """Select headers for processing."""
         self._selected_idxs = self.headers_to_indexs(headers_spec)
-        if self._parent.has_header_row:
+        if not self._selected_idxs:
+            if not self._row:
+                raise CSVException(f"Cannot process a CSV file with no columns.")
+            self._selected_idxs = range(len(self._row))
+        elif self._parent.has_header_row:
             # Find indexes that don't exist and "fill" the headers out.
             max_selected_idx = max(self._selected_idxs)
             max_idx = len(self._row) - 1
@@ -1044,8 +1048,10 @@ class CSVReadWriteBase(ProcInfo):
                 f"If you want to {action} the a file with name {self.filename}, use the full path. "
                 f"If you want to {action} {name}, maybe run from a different directory?"
             )
+        if self._fp is not None:
+            raise CSVException(f"Cannot set filehandle to STDIN or STDERR when file_progress_bar is arleady set.")
         self._fp = self._fh
-        if self.args.debug_on:
+        if self._debug:
             self.debug(f"{action.capitalize()} STDIN")
             pass
         pass
@@ -1179,6 +1185,10 @@ class CSVReader(CSVReadWriteBase):
                 yield row
                 pass
             return None
+        # Make sure we have header info if we have not gotten it already.
+        # TODO: Check to make sure this is needed.
+        if self._has_header and self._first_row is None:
+            self.set_header()
         for row in self.reader:
             # If we're skipping empty input rows, skip this.
             if not row and not self._keep_empty_in:
@@ -1208,7 +1218,7 @@ class CSVReader(CSVReadWriteBase):
                 # Make the row contain only the selected columns, but only if
                 # this is not the header row, since we can't select columns
                 # until we have the header row (if any).
-                row = self._header.get_selected_cols(row)
+                row = self.header.get_selected_cols(row)
                 # If self._rows_arr is not None it means we shold "save' the
                 # rows for possible later iteration
                 if self._rows_arr is not None:
@@ -1234,6 +1244,7 @@ class CSVProcessor(ProcInfo):
     def __init__(self, args, filenames, has_header_row=True, file_progress_bar=False):
         """Init this object."""
         super().__init__(args, log=getattr(args, 'do_log', False))
+        self._current_reader = None
         self._mf = None
         if isinstance(filenames, str):
             filenames = [filenames]
@@ -1242,9 +1253,9 @@ class CSVProcessor(ProcInfo):
         self._files = filenames
         self._fpbs = [None for x in self._files]
         if file_progress_bar is True:
-            self._mf = MultiFileProgress(filenames)
+            self._mf = MultiFileProgress(filenames, self).start()
             self._files = self._mf.files
-            self._fpbs = [x for x in self._mf.file_progress_iterator()]
+            self._fpbs = self._mf.file_progress_bars
         elif isinstance(file_progress_bar, FileProgressBar):
             if len(filenames) > 1:
                 raise ValueError(
@@ -1259,21 +1270,27 @@ class CSVProcessor(ProcInfo):
         for idx, filename in enumerate(self._files):
             fpb = self._fpbs[idx]
             reader = CSVReader(self.args, filename, has_header=has_header_row, file_progress_bar=fpb)
+            if getattr(self.args, 'selected_columns', []):
+                reader.header.select_headers(self.args.columns)
+                pass
             self._readers.append(reader)
             pass
         pass
 
     @property
     def readers(self):
+        """Get the list of readers."""
         return self._readers
 
     def select_headers(self, header_spec):
+        """Select specific headers."""
         for reader in self._readers:
             reader.header.select_headers(header_spec)
             pass
         return self
 
     def set_output(self, filename, header_spec):
+        """Set the output for procesing."""
         self._writer = CSVWriter(
             self.args,
             filename,
@@ -1292,8 +1309,20 @@ class CSVProcessor(ProcInfo):
         return self
 
     @property
+    def current_reader(self):
+        """Get current reader."""
+        return self._current_reader
+
+    @property
+    def current_header(self):
+        """Get the header for the currently active reader."""
+        return self.current_reader.header
+
+    @property
     def rows(self):
+        """Get row iterator across all CSV readers."""
         for reader in self._readers:
+            self._current_reader = reader
             for row in reader.rows:
                 yield row
                 pass
@@ -1301,12 +1330,15 @@ class CSVProcessor(ProcInfo):
         pass
 
     def process(self):
+        """Process all rows."""
         for row in self.rows:
-            self._writer.writerow(row)
+            if self._writer.writerow(row) is False:
+                break
             pass
         pass
 
     def add_must_match(self, match_spec):
+        """Add a must match criteria."""
         for reader in self._readers:
             reader.add_must_match(match_spec)
             pass
@@ -1314,6 +1346,7 @@ class CSVProcessor(ProcInfo):
 
     @staticmethod
     def help_create():
+        """Print help about creaing a new column."""
         print(f"""Generally:
 Examples:
 -C 'new_col = col_1 OPER col_2'
@@ -1411,6 +1444,7 @@ Examples:
     def main(cls):
         """Do the main event."""
         args = CSVProcessor.parse_args()
+        args.selected_columns = getattr(args, 'columns', [])
         c = CSVProcessor(args, args.files, has_header_row=True)
         if getattr(args, 'run_self_tests', False):
             return cls.run_self_tests()

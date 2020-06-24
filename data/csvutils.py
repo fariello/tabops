@@ -651,6 +651,9 @@ class CSVHeader:
                     f"Attempt to get a 'range' from '{header_spec}' but I could not convert"
                     f"one or more of 'h1' or 'h2' for '{self._parent.filename}'."
                 )
+        elif "*" in header:
+            header_re = re.compile(header.replace("*", ".*"))
+            return self._headers_to_header_list([x for x in self._row if header_re.match(x)])
             pass
         try:
             return [int(header_spec)]
@@ -726,6 +729,9 @@ class CSVHeader:
                     f"Attempt to get a 'range' from '{header}' but I could not convert"
                     f"one or more of 'h1' or 'h2' for '{self._parent.filename}'."
                 )
+        elif "*" in header:
+            header_re = re.compile(header.replace("*", ".*"))
+            return self.headers_to_indexs([x for x in self._row if header_re.match(x)])
             pass
         try:
             return [int(header)]
@@ -1145,25 +1151,34 @@ class CSVReader(CSVReadWriteBase):
 
     def __init__(self, args, filename, has_header=True, file_progress_bar=None, skip_in=0, skip_out=0, max_in=0, max_out=0, keep_arr=False):
         super().__init__(args, filename, has_header, file_progress_bar, skip_in, skip_out, max_in, max_out, keep_arr)
-        self._reader = None
+        self._csv_reader_obj = None
         self._remaining_skip_in = self._skip_in
         pass
 
     @property
-    def reader(self):
-        if not self._reader:
-            self._reader = csv.reader(self.fh)
+    def csv_reader_obj(self):
+        """Get the csv.reader object."""
+        if not self._csv_reader_obj:
+            self._csv_reader_obj = csv.reader(self.fh)
             pass
-        return self._reader
+        return self._csv_reader_obj
+
+    @property
+    def csv_reader_obj_iterator(self):
+        """Get the csv.reader object line iterator that is wrapped by the FileProgressBar class."""
+        if not self._csv_reader_obj:
+            self._csv_reader_obj = csv.reader(self.fh)
+            pass
+        return self._csv_reader_obj
 
     def get_first_row(self):
         if self._first_row is not None:
             return self._first_row
-        for row in self.reader:
+        for row in self.csv_reader_obj:
             # If we're supposed to skip lines/rows, do so before we do anything
             # else.
             while self._remaining_skip_in > 0:
-                row = next(self._reader)
+                row = next(self._csv_reader_obj)
                 self._remaining_skip_in -= 1
                 pass
             if not row and not self._keep_empty_in:
@@ -1175,11 +1190,18 @@ class CSVReader(CSVReadWriteBase):
     @property  # noqa C901
     def rows(self):
         """Get a generic read or write row iterator that does not load all the data first."""
+        # print()
+        # print()
+        # print()
+        # self.info(f"self._fh.__class__ = {self._fh.__class__}")
+        # print()
+        # print()
+        # print()
         # If we've already finished loading / processing this CSV, then
         if self._finished:
             # If we did not "save" the rows, there is nothing we can do.
             if self._rows_arr is None:
-                raise CSVException(f"Cannot iterate over rows after this is finished.")
+                raise CSVException(f"Can only iterate over the rows of '{self.filename}' once. Close and re-open to do it again.")
             # If we saved the rows, we can iterate over them again!
             for row in self._rows_arr:
                 yield row
@@ -1189,7 +1211,7 @@ class CSVReader(CSVReadWriteBase):
         # TODO: Check to make sure this is needed.
         if self._has_header and self._first_row is None:
             self.set_header()
-        for row in self.reader:
+        for row in self.csv_reader_obj:
             # If we're skipping empty input rows, skip this.
             if not row and not self._keep_empty_in:
                 continue
@@ -1229,6 +1251,7 @@ class CSVReader(CSVReadWriteBase):
             pass
         # Mark processing as finished
         self._finished = True
+        self.fh.close()
         return None
 
     pass
@@ -1279,8 +1302,11 @@ class CSVProcessor(ProcInfo):
 
     @property
     def readers(self):
-        """Get the list of readers."""
-        return self._readers
+        """Get a readers iterator."""
+        for reader in  self._readers:
+            yield reader
+            pass
+        pass
 
     def select_headers(self, header_spec):
         """Select specific headers."""
@@ -1321,7 +1347,7 @@ class CSVProcessor(ProcInfo):
     @property
     def rows(self):
         """Get row iterator across all CSV readers."""
-        for reader in self._readers:
+        for reader in self.readers:
             self._current_reader = reader
             for row in reader.rows:
                 yield row
@@ -1449,7 +1475,7 @@ Examples:
         if getattr(args, 'run_self_tests', False):
             return cls.run_self_tests()
         if args.show_headers or args.headers_like:
-            for reader in c.readers:
+            for reader in c._readers:
                 reader.header.print(args.headers_like, args.show_skipped_headers)
                 pass
             sys.exit(0)

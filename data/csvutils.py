@@ -520,9 +520,15 @@ class CSVHeader:
 
     def get_info_text(self, header_list=None, headers_like=None, show_missing=False, in_cols=True, width=None, min_rows=20):
         """Get a list of the header columns."""
-        width = self.get_display_width(width)
         header_info_list, max_idx_width, max_header_width = \
             self.get_info_list(header_list=header_list, headers_like=headers_like, show_missing=show_missing)
+        if self._parent.args.no_wrap:
+            txt = ""
+            for i in header_info_list:
+                txt += i + "\n"
+                pass
+            return txt
+        width = self.get_display_width(width)
         if len(header_info_list) < min_rows:
             return "\n".join(header_info_list)
         if not in_cols:
@@ -531,9 +537,10 @@ class CSVHeader:
                 txt += f"{info}\n"
                 pass
             return txt
-        header_info_width = max_idx_width + max_header_width + 4
+        header_info_width = max_idx_width + max_header_width + 7
         ncols = int(width / header_info_width)
         nrows = math.ceil(len(header_info_list) / ncols)
+        print(f"Width: {width:,}, max_idx_width={max_idx_width}, max_header_width={max_header_width}, header_info_width={header_info_width}, ncols={ncols}, nrows={nrows}")
         nmissing = nrows - (len(header_info_list) % nrows)
         header_info_list = header_info_list + [''] * nmissing
         table = [header_info_list[i:i + nrows] for i in range(0, len(header_info_list), nrows)]
@@ -1211,44 +1218,50 @@ class CSVReader(CSVReadWriteBase):
         # TODO: Check to make sure this is needed.
         if self._has_header and self._first_row is None:
             self.set_header()
-        for row in self.csv_reader_obj:
-            # If we're skipping empty input rows, skip this.
-            if not row and not self._keep_empty_in:
-                continue
-            # Count this input row
-            self._num_rows_in += 1
-            # If we've hit the max number of input rows, terminate
-            # the iteration.
-            if self._max_in > 0 and self._num_rows_in > self._max_in:
-                break
-            # Is this row OK to count?
-            if not self._check_row_ok(row):
-                continue
-            # If the row is not empty OR we keep empty rows, count it and
-            # "return" it during the iteration.
-            if row or self._keep_empty_out:
-                # Continue skipping input lines if we're supposed to
-                if self._remaining_skip_in > 0:
-                    self._remaining_skip_in -= 1
+            pass
+        try:
+            for row in self.csv_reader_obj:
+                # If we're skipping empty input rows, skip this.
+                if not row and not self._keep_empty_in:
                     continue
-                self._num_rows_out += 1
-                # If we've hit the max number of rows to output, stop
-                if self._max_out > 0 and self._num_rows_out > self._max_out:
+                # Count this input row
+                self._num_rows_in += 1
+                # If we've hit the max number of input rows, terminate
+                # the iteration.
+                if self._max_in > 0 and self._num_rows_in > self._max_in:
                     break
-                # TODO: Should create the columns needed here.
+                # Is this row OK to count?
+                if not self._check_row_ok(row):
+                    continue
+                # If the row is not empty OR we keep empty rows, count it and
+                # "return" it during the iteration.
+                if row or self._keep_empty_out:
+                    # Continue skipping input lines if we're supposed to
+                    if self._remaining_skip_in > 0:
+                        self._remaining_skip_in -= 1
+                        continue
+                    self._num_rows_out += 1
+                    # If we've hit the max number of rows to output, stop
+                    if self._max_out > 0 and self._num_rows_out > self._max_out:
+                        break
+                    # TODO: Should create the columns needed here.
 
-                # Make the row contain only the selected columns, but only if
-                # this is not the header row, since we can't select columns
-                # until we have the header row (if any).
-                row = self.header.get_selected_cols(row)
-                # If self._rows_arr is not None it means we shold "save' the
-                # rows for possible later iteration
-                if self._rows_arr is not None:
-                    self._rows_arr.append(row)
+                    # Make the row contain only the selected columns, but only if
+                    # this is not the header row, since we can't select columns
+                    # until we have the header row (if any).
+                    row = self.header.get_selected_cols(row)
+                    # If self._rows_arr is not None it means we shold "save' the
+                    # rows for possible later iteration
+                    if self._rows_arr is not None:
+                        self._rows_arr.append(row)
+                        pass
+                    yield row
                     pass
-                yield row
                 pass
             pass
+        except Exception as e:
+            self.err(f"\n\nAn error occured reading line number {self._num_rows_in + 1:,d} from {self.filename}.\n\n")
+            raise e
         # Mark processing as finished
         self._finished = True
         self.fh.close()
@@ -1421,8 +1434,8 @@ Examples:
         parser.add_argument('--debug', default=False, action='store_true', dest='debug_on', help="Turn debugging on.")  # noqa: E501
         parser.add_argument('--run-self-tests', default=False, action='store_true', dest='run_self_tests', help="Run self-tests, if any.")  # noqa: E501
         parser.add_argument('-H', '--show-headers', default=False, action='store_true', dest='show_headers', help="Show the CSV headers and exit.")  # noqa: E501
-        parser.add_argument('-Z', '--zero-based', default=False, action='store_true', dest='zero_based', help="Use zero-based indexing.")  # noqa: E501
         parser.add_argument('-HL', '--show-headers-like', default=False, dest='headers_like', help="Show the CSV headers that contain the string (case insensitive).")  # noqa: E501
+        parser.add_argument('-Z', '--zero-based', default=False, action='store_true', dest='zero_based', help="Use zero-based indexing.")  # noqa: E501
         parser.add_argument('-c', '--columns', default=[], action='append', dest='input_columns', help="The columns to use from the CSV.")  # noqa: E501
         parser.add_argument('-cr', '--create-column', default=[], action='append', dest='created_columns', help="Create a mew column based on the specification (try -i create).")  # noqa: E501
         parser.add_argument('-dw', '--display-width', default=None, dest='display_width', type=int, help="Specify the width (in number of characters) of the screen. Used to display information. I'll do my best to guess using the $COLUMNS environment variable.")  # noqa: E501
@@ -1435,6 +1448,7 @@ Examples:
         parser.add_argument('-sir', '--skip-input-rows', default=0, dest='skip_input_rows', type=int, help="Skip these number of rows while reading input. Useful if the header row and data do not start on the first line")  # noqa: E501
         parser.add_argument('-sor', '--skip-ouptut-rows', default=0, dest='skip_output_rows', type=int, help="Skip these number of ouptut rows.")  # noqa: E501
         parser.add_argument('-v', '--verbose', default=0, dest='verbosity', action='count', help="Increase verbosity. Can have multiple.")  # noqa: E501
+        parser.add_argument('-W', '--no-wrap', default=False, dest='no_wrap', action='store_true', help="Do not attempt to wrap column info for --show-headers or --show-headers-like, just print one per line.")  # noqa: E501
         ProcInfo.set_argparse_parser(parser)
         tog = ProcInfo.toggler
         tog(['-missing-error'], "Raise an error if a column data is missing.", False, 'missing_error')  # noqa: E501

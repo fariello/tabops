@@ -403,7 +403,7 @@ class CSVHeader:
 
     HEADER_RM_CHARS_RE = re.compile(r'[^A-Za-z_0-9]+')
 
-    def __init__(self, parent: "CSVReadWriteBase", row: list, zero_based: bool = False) -> None:
+    def __init__(self, parent: "CSVReadWriteBase", row: list) -> None:
         if not isinstance(parent, CSVReadWriteBase):
             raise CSVException(f"CSVHeader parent must be a subclass of CSVReadWriteBase not a {type(parent).__name__}.")
         if not isinstance(row, list):
@@ -413,7 +413,6 @@ class CSVHeader:
         self._hdrs2idx = {}
         self._selected_headers = []
         self._selected_idxs = None
-        self._zero_based = zero_based
         self.set_row(row)
         pass
 
@@ -497,7 +496,7 @@ class CSVHeader:
             if show_missing and last_idx is not None and last_idx + 1 != idx:
                 new_headers.append("-,-")
                 pass
-            if self._zero_based:
+            if self._parent.args.zero_based:
                 new_headers.append(f"{idx},{header}")
             else:
                 new_headers.append(f"{idx+1},{header}")

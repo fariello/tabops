@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+
+import unitable
+import argparse
+import csv
+import sys
+import math
+
+
+def read_data(fh, use_split):
+    data = []
+    if args.use_split:
+        for line in fh:
+            data.append(line.split())
+            pass
+    else:
+        reader = csv.reader(fh, **csv_args)
+        for row in reader:
+            data.append(row)
+            pass
+        pass
+    for row in reader:
+        data.append(row)
+        pass
+    return data
+
+def debug_table_data(args, table_data, vmin = 2):
+    if args.verbosity > vmin:
+        for row in table_data:
+            sys.stderr.write(f"row: {row}\n")
+            pass
+        pass
+    pass
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description='Output a pretty text-based table based on input CSV-formatted data.'
+        )  # noqa: E501
+    parser.add_argument('file', nargs='*', type=argparse.FileType('r'), help="Files from which to read the CSV data. Use '-' or nont for STDIN.")  # noqa: E501
+    parser.add_argument('--quiet', '-q', default=0, dest='quiet', action='count', help="Decrease verbosity. Can have multiple.")  # noqa: E501
+    parser.add_argument('--verbose', '-v', default=0, dest='verbosity', action='count', help="Increase verbosity. Can have multiple.")  # noqa: E501
+    parser.add_argument('--show-styles', '-ss', default=False, dest='show_styles', action='store_true', help="Show example styles.")  # noqa: E501
+    parser.add_argument('--num-cols', '-nc', default=0, dest='num_cols', type=int, help="For a list (i.g., data with just one column but many rows), try and fold them into this many columns.")  # noqa: E501
+    parser.add_argument('--max-width', '-mw', default=0, dest='max_width', type=int, help="Maximum width of the table before wrapping. Default: 0 = no max.")  # noqa: E501
+    parser.add_argument('--padding', '-p', default=1, dest='padding', type=int, help="Pad the cells with this many spaces. Default: 1")  # noqa: E501
+    parser.add_argument('--style', '-s', default='light', dest='style', choices=['ascii', 'ascii2', 'bold', 'double', 'very_light', 'light', 'round', 'round2'], help="Set the style for the table.")  # noqa: E501
+    parser.add_argument('--csv-dialect', '-D', default=None, dest='csv_dialect', choices=csv.list_dialects(), help="The csv module dialect to use when reading in the CSV file.")  # noqa: E501
+    parser.add_argument('--csv-delimiter', '-d', default=None, dest='cdv_delimiter', type=str, help="The csv module delimiter.")  # noqa: E501
+    parser.add_argument('--csv-quotechar', '-Q', default=None, dest='csv_quotechar', type=str, help="The csv module quotechar.")  # noqa: E501
+    parser.add_argument('--headers', '-H', default=None, dest='headers', type=str, help="Comma-separated list of headers.")  # noqa: E501
+    parser.add_argument('--use-split', '-us', default=False, dest='use_split', action='store_true', help="Split input lines on whitespace by using the the python split() method on each line in stead of a csv.reader.")  # noqa: E501
+    parser.add_argument('--halign', '-ha', default=None, dest='halign', type=str, help="Provide a string representing the horizontal alignment for the columns. Values: l = left, c = center, r = right. Example for a table with 4 columns: 'lrrc'. Must have the same number of columns as the table.")  # noqa: E501
+    parser.add_argument('--valign', '-va', default=None, dest='valign', type=str, help="Provide a string representing the horizontal alignment for the columns. Values: t = top, m = middle, b = bottom. Example for a table with 4 columns: 'tmtb'. Must have the same number of columns as the table.")  # noqa: E501
+    args = parser.parse_args()
+    args.verbosity = 1 + args.verbosity - args.quiet
+
+    args.files = args.file
+
+    if args.show_styles:
+        unitable.show_styles()
+        sys.exit(0)
+        pass
+
+    csv_args = {}
+
+    if any([args.csv_dialect, args.cdv_delimiter, args.csv_quotechar]) and any([args.use_split]):
+        print(f"It makes no sense to use --csv-dialect, --csv-delimiter, or --csv-quotechar with --use-split")
+        sys.exit(1)
+        pass
+
+    if args.csv_dialect:
+        csv_args['dialect'] = args.csv_dialect
+        pass
+    if args.cdv_delimiter:
+        csv_args['delimiter'] = args.cdv_delimiter
+        pass
+    if args.csv_quotechar:
+        csv_args['quotechar'] = args.csv_quotechar
+        pass
+
+    table_data = []
+    if not args.files:
+        args.files = ['-']
+        pass
+
+    for file in args.files:
+        if '-' == file:
+            table_data += read_data(sys.stdin, args.use_split)
+        else:
+            with open(file, 'r') as fh:
+                table_data += read_data(fh, args.use_split)
+                pass
+            pass
+        pass
+
+    if not table_data:
+        sys.stderr.write("No data found.\n")
+        sys.exit(1)
+        pass
+
+    num_cols = {}
+
+    for row in table_data:
+        l = len(row)
+        if l not in num_cols:
+            num_cols[l] = 0
+            pass
+        num_cols[l] += 1
+        pass
+
+    if len(num_cols) != 1:
+        sys.stderr.write(f"All rows must have the same number of cells. I found {len(num_cols)} different number of cells.\n")
+        sys.exit(1)
+        pass
+
+    col_count, row_count = next(iter(num_cols.items()))
+    headers = args.headers.split(",") if args.headers else None
+
+    if args.num_cols:
+        if col_count != 1:
+            sys.stderr.write(f"--num-cols only works on data with only one column, the data had {col_count:d,}.\n")
+            sys.exit(1)
+            pass
+        new_data = []
+        max_rows = math.ceil(len(table_data) / args.num_cols)
+        k = 0
+        for i in range(max_rows):
+            new_data.append([])
+            for j in range(args.num_cols):
+                try:
+                    new_data[i].append(table_data[k][0])
+                except Exception as e:
+                    new_data[i].append("")
+                    pass
+                k += 1
+                pass
+            pass
+        if headers:
+            if len(headers) == 1:
+                headers = headers * args.num_cols
+            elif len(headers) != args.num_cols:
+                sys.stderr.write(f"Number of headers {len(headers):,d} does not match the number of columns specified: --num-cols {args.num_cols:,d}. Try specifying only one and it will get replicated.\n")
+                sys.exit(1)
+            pass
+        table_data = new_data
+        col_count = args.num_cols
+        pass
+
+    if headers:
+        if len(headers) != col_count:
+            sys.stderr.write(f"Number of headers {len(headers):,d} does not match the number of columns in the data {col_count:,d}.\n")
+            if args.verbosity > 2:
+                sys.stderr.write(f"headers: {headers}\n")
+            debug_table_data(args, table_data, vmin = 2)
+            sys.exit(1)
+            pass
+        table_data = [headers] + table_data
+        pass
+
+    tb = unitable.UniTable()
+    tb.set_padding(args.padding)
+    tb.set_style(args.style)
+    tb.set_max_width(args.max_width)
+    if args.halign:
+        if args.verbosity > 2:
+            sys.stderr.write(f"tb.set_cols_align({args.halign})\n")
+            pass
+        tb.set_cols_align(args.halign)
+        pass
+    if args.verbosity > 2:
+        for row in table_data:
+            sys.stderr.write(f"{row}\n")
+            pass
+        pass
+    tb.add_rows(table_data)
+    print(tb.draw())
+    pass

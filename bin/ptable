@@ -7,7 +7,7 @@ import sys
 import math
 
 
-def read_data(fh, use_split):
+def read_data(fh, use_split, csv_args):
     data = []
     if args.use_split:
         for line in fh:
@@ -18,9 +18,6 @@ def read_data(fh, use_split):
         for row in reader:
             data.append(row)
             pass
-        pass
-    for row in reader:
-        data.append(row)
         pass
     return data
 
@@ -85,7 +82,7 @@ if __name__ == "__main__":
 
     for file in args.files:
         if '-' == file:
-            table_data += read_data(sys.stdin, args.use_split)
+            table_data += read_data(sys.stdin, args.use_split, csv_args)
         else:
             with open(file, 'r') as fh:
                 table_data += read_data(fh, args.use_split)

@@ -6,12 +6,13 @@ import csv
 import sys
 import math
 
+args = None
 
 def read_data(fh, use_split, csv_args):
     data = []
     if args.use_split:
         for line in fh:
-            data.append(line.split())
+            data.append(line.split(args.delimiter))
             pass
     else:
         reader = csv.reader(fh, **csv_args)
@@ -42,9 +43,10 @@ if __name__ == "__main__":
     parser.add_argument('--padding', '-p', default=1, dest='padding', type=int, help="Pad the cells with this many spaces. Default: 1")  # noqa: E501
     parser.add_argument('--style', '-s', default='light', dest='style', choices=['ascii', 'ascii2', 'bold', 'double', 'very_light', 'light', 'round', 'round2'], help="Set the style for the table.")  # noqa: E501
     parser.add_argument('--csv-dialect', '-D', default=None, dest='csv_dialect', choices=csv.list_dialects(), help="The csv module dialect to use when reading in the CSV file.")  # noqa: E501
-    parser.add_argument('--csv-delimiter', '-d', default=None, dest='cdv_delimiter', type=str, help="The csv module delimiter.")  # noqa: E501
+    parser.add_argument('--csv-delimiter', '-d', default=",", dest='delimiter', type=str, help="Delimiter to use when using split.")  # noqa: E501
     parser.add_argument('--csv-quotechar', '-Q', default=None, dest='csv_quotechar', type=str, help="The csv module quotechar.")  # noqa: E501
     parser.add_argument('--headers', '-H', default=None, dest='headers', type=str, help="Comma-separated list of headers.")  # noqa: E501
+    parser.add_argument('--col-format', '-f', default=None, dest='column_formats', type=str, help="String containing the unitable.UniTable column formats.")  # noqa: E501
     parser.add_argument('--use-split', '-us', default=False, dest='use_split', action='store_true', help="Split input lines on whitespace by using the the python split() method on each line in stead of a csv.reader.")  # noqa: E501
     parser.add_argument('--halign', '-ha', default=None, dest='halign', type=str, help="Provide a string representing the horizontal alignment for the columns. Values: l = left, c = center, r = right. Example for a table with 4 columns: 'lrrc'. Must have the same number of columns as the table.")  # noqa: E501
     parser.add_argument('--valign', '-va', default=None, dest='valign', type=str, help="Provide a string representing the horizontal alignment for the columns. Values: t = top, m = middle, b = bottom. Example for a table with 4 columns: 'tmtb'. Must have the same number of columns as the table.")  # noqa: E501
@@ -60,7 +62,7 @@ if __name__ == "__main__":
 
     csv_args = {}
 
-    if any([args.csv_dialect, args.cdv_delimiter, args.csv_quotechar]) and any([args.use_split]):
+    if any([args.csv_dialect, args.delimiter, args.csv_quotechar]) and any([args.use_split]):
         print(f"It makes no sense to use --csv-dialect, --csv-delimiter, or --csv-quotechar with --use-split")
         sys.exit(1)
         pass
@@ -68,8 +70,8 @@ if __name__ == "__main__":
     if args.csv_dialect:
         csv_args['dialect'] = args.csv_dialect
         pass
-    if args.cdv_delimiter:
-        csv_args['delimiter'] = args.cdv_delimiter
+    if args.delimiter:
+        csv_args['delimiter'] = args.delimiter
         pass
     if args.csv_quotechar:
         csv_args['quotechar'] = args.csv_quotechar
@@ -111,7 +113,7 @@ if __name__ == "__main__":
         pass
 
     col_count, row_count = next(iter(num_cols.items()))
-    headers = args.headers.split(",") if args.headers else None
+    headers = args.headers.split(args.delimiter) if args.headers else None
 
     if args.num_cols:
         if col_count != 1:
@@ -168,6 +170,9 @@ if __name__ == "__main__":
         for row in table_data:
             sys.stderr.write(f"{row}\n")
             pass
+        pass
+    if args.column_formats:
+        tb.set_cols_dtype(args.column_formats)
         pass
     tb.add_rows(table_data)
     print(tb.draw())

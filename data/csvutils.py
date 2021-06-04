@@ -517,6 +517,43 @@ class CSVHeader:
             pass
         return header_list, max_idx_width, max_header_width
 
+    def get_field_list(self, header_list=None, headers_like=None):
+        """Get the list of field numbers for a given set of columns."""
+        header_list = self._row if header_list is None else header_list
+        headers_like = headers_like.lower() if headers_like else headers_like
+        fields = []
+        for header in header_list:
+            if headers_like and headers_like not in header:
+                continue
+            idx = self._hdrs2idx[header] if self._parent.args.zero_based else self._hdrs2idx[header] + 1
+            fields.append(idx)
+        fields = sorted(list(set(fields)))
+        idx, last, last_added, skipped, new = None, None, None, False, []
+        for idx in fields:
+            if last is None:
+                last, last_added = idx, idx
+                # print(f"Added first. Current fields={new}, idx={idx}, last={last}, last_added={last_added}")
+                new.append(idx)
+                continue
+            if idx == last + 1:
+                skipped = True
+                # print(f"Skipping sequential. Current fields={new}, idx={idx}, last={last}, last_added={last_added}")
+                last = idx
+                continue
+            if skipped:
+                seq = f"{new[-1]}-{last}"
+                new[-1] = seq
+                new.append(idx)
+                last, last_added = idx, idx
+                # print(f"Added sequence {seq}. Current fields={new}, idx={idx}, last={last}, last_added={last_added}")
+                skipped = False
+                continue
+            # print(f"Adding id. Current fields={new}, idx={idx}, last={last}, last_added={last_added}")
+            last, last_added = idx, idx
+            new.append(idx)
+            pass
+        return new
+
     def get_info_text(self, header_list=None, headers_like=None, show_missing=False, in_cols=True, width=None, min_rows=20):
         """Get a list of the header columns."""
         header_info_list, max_idx_width, max_header_width = \
@@ -1432,22 +1469,23 @@ Examples:
             pass
         parser.add_argument('--debug', default=False, action='store_true', dest='debug_on', help="Turn debugging on.")  # noqa: E501
         parser.add_argument('--run-self-tests', default=False, action='store_true', dest='run_self_tests', help="Run self-tests, if any.")  # noqa: E501
-        parser.add_argument('-H', '--show-headers', default=False, action='store_true', dest='show_headers', help="Show the CSV headers and exit.")  # noqa: E501
-        parser.add_argument('-HL', '--show-headers-like', default=False, dest='headers_like', help="Show the CSV headers that contain the string (case insensitive).")  # noqa: E501
-        parser.add_argument('-Z', '--zero-based', default=False, action='store_true', dest='zero_based', help="Use zero-based indexing.")  # noqa: E501
-        parser.add_argument('-c', '--columns', default=[], action='append', dest='input_columns', help="The columns to use from the CSV.")  # noqa: E501
-        parser.add_argument('-cr', '--create-column', default=[], action='append', dest='created_columns', help="Create a mew column based on the specification (try -i create).")  # noqa: E501
-        parser.add_argument('-dw', '--display-width', default=None, dest='display_width', type=int, help="Specify the width (in number of characters) of the screen. Used to display information. I'll do my best to guess using the $COLUMNS environment variable.")  # noqa: E501
-        parser.add_argument('-i', '--info', choices=sorted(cls._info_map.keys()), dest="info", help='Get additional information on an argument or command.')
-        parser.add_argument('-m', '--must-match', default=[], action='append', dest='must_match', help="Include only rows that match the provided criteria (try -i match).")  # noqa: E501
+        parser.add_argument('-C',   '--for-cut', default=False, action='store_true', dest='for_cut', help="Output field numbers for cut. WARNING: 'cut' does not handle fields out of order.")  # noqa: E501
+        parser.add_argument('-H',   '--show-headers', default=False, action='store_true', dest='show_headers', help="Show the CSV headers and exit.")  # noqa: E501
+        parser.add_argument('-HL',  '--show-headers-like', default=False, dest='headers_like', help="Show the CSV headers that contain the string (case insensitive).")  # noqa: E501
+        parser.add_argument('-W',   '--no-wrap', default=False, dest='no_wrap', action='store_true', help="Do not attempt to wrap column info for --show-headers or --show-headers-like, just print one per line.")  # noqa: E501
+        parser.add_argument('-Z',   '--zero-based', default=False, action='store_true', dest='zero_based', help="Use zero-based indexing.")  # noqa: E501
+        parser.add_argument('-c',   '--columns', default=[], action='append', dest='input_columns', help="The columns to use from the CSV.")  # noqa: E501
+        parser.add_argument('-cr',  '--create-column', default=[], action='append', dest='created_columns', help="Create a mew column based on the specification (try -i create).")  # noqa: E501
+        parser.add_argument('-dw',  '--display-width', default=None, dest='display_width', type=int, help="Specify the width (in number of characters) of the screen. Used to display information. I'll do my best to guess using the $COLUMNS environment variable.")  # noqa: E501
+        parser.add_argument('-i',   '--info', choices=sorted(cls._info_map.keys()), dest="info", help='Get additional information on an argument or command.')
+        parser.add_argument('-m',   '--must-match', default=[], action='append', dest='must_match', help="Include only rows that match the provided criteria (try -i match).")  # noqa: E501
         parser.add_argument('-mir', '--max-input-rows', default=0, dest='max_input_rows', type=int, help="Stop processing after this number of rows while reading input.")  # noqa: E501
         parser.add_argument('-mor', '--max-output-rows', default=0, dest='max_output_rows', type=int, help="Stop processing after this number of rows while reading output.")  # noqa: E501
-        parser.add_argument('-o', '--output-file', default="STDOUT", dest='output_file', help="Save to this output file. If this is '-' or none is provided, output to STDOUT.")  # noqa: E501
-        parser.add_argument('-q', '--quiet', default=0, dest='quiet', action='count', help="Decrease verbosity. Can have multiple.")  # noqa: E501
+        parser.add_argument('-o',   '--output-file', default="STDOUT", dest='output_file', help="Save to this output file. If this is '-' or none is provided, output to STDOUT.")  # noqa: E501
+        parser.add_argument('-q',   '--quiet', default=0, dest='quiet', action='count', help="Decrease verbosity. Can have multiple.")  # noqa: E501
         parser.add_argument('-sir', '--skip-input-rows', default=0, dest='skip_input_rows', type=int, help="Skip these number of rows while reading input. Useful if the header row and data do not start on the first line")  # noqa: E501
         parser.add_argument('-sor', '--skip-ouptut-rows', default=0, dest='skip_output_rows', type=int, help="Skip these number of ouptut rows.")  # noqa: E501
-        parser.add_argument('-v', '--verbose', default=0, dest='verbosity', action='count', help="Increase verbosity. Can have multiple.")  # noqa: E501
-        parser.add_argument('-W', '--no-wrap', default=False, dest='no_wrap', action='store_true', help="Do not attempt to wrap column info for --show-headers or --show-headers-like, just print one per line.")  # noqa: E501
+        parser.add_argument('-v',   '--verbose', default=0, dest='verbosity', action='count', help="Increase verbosity. Can have multiple.")  # noqa: E501
         ProcInfo.set_argparse_parser(parser)
         tog = ProcInfo.toggler
         tog(['-missing-error'], "Raise an error if a column data is missing.", False, 'missing_error')  # noqa: E501
@@ -1494,6 +1532,15 @@ Examples:
             sys.exit(0)
             pass
         c.add_must_match(args.must_match).select_headers(args.input_columns)
+        if args.for_cut:
+            for reader in c._readers:
+                h = reader.header
+                fields = h.get_field_list(h.selected_headers, args.headers_like)
+                fields = ",".join([ str(x) for x in fields ])
+                print(f"cut -d, -f {fields}")
+                pass
+            sys.exit(0)
+            pass
         c.set_output(args.output_file, args.input_columns).process()
         pass
     pass

@@ -552,6 +552,9 @@ class CSVHeader:
             last, last_added = idx, idx
             new.append(idx)
             pass
+        if fields[-1] not in new:
+            # Not sure why I need this...
+            new.append(fields[-1])
         return new
 
     def get_info_text(self, header_list=None, headers_like=None, show_missing=False, in_cols=True, width=None, min_rows=20):

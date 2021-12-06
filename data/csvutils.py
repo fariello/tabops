@@ -528,10 +528,10 @@ class CSVHeader:
             idx = self._hdrs2idx[header] if self._parent.args.zero_based else self._hdrs2idx[header] + 1
             fields.append(idx)
         fields = sorted(list(set(fields)))
-        idx, last, last_added, skipped, new = None, None, None, False, []
+        idx, last, skipped, new = None, None, False, []
         for idx in fields:
             if last is None:
-                last, last_added = idx, idx
+                last = idx
                 # print(f"Added first. Current fields={new}, idx={idx}, last={last}, last_added={last_added}")
                 new.append(idx)
                 continue
@@ -544,12 +544,12 @@ class CSVHeader:
                 seq = f"{new[-1]}-{last}"
                 new[-1] = seq
                 new.append(idx)
-                last, last_added = idx, idx
+                last = idx
                 # print(f"Added sequence {seq}. Current fields={new}, idx={idx}, last={last}, last_added={last_added}")
                 skipped = False
                 continue
             # print(f"Adding id. Current fields={new}, idx={idx}, last={last}, last_added={last_added}")
-            last, last_added = idx, idx
+            last = idx
             new.append(idx)
             pass
         if fields[-1] not in new:
@@ -697,8 +697,8 @@ class CSVHeader:
                     f"Attempt to get a 'range' from '{header_spec}' but I could not convert"
                     f"one or more of 'h1' or 'h2' for '{self._parent.filename}'."
                 )
-        elif "*" in header:
-            header_re = re.compile(header.replace("*", ".*"))
+        elif "*" in header_spec:
+            header_re = re.compile(header_spec.replace("*", ".*"))
             return self._headers_to_header_list([x for x in self._row if header_re.match(x)])
             pass
         try:
@@ -812,7 +812,7 @@ class CSVHeader:
             num += 1
             header = f"{name}_{self.base26(num)}"
             if num > 100000:
-                raise CSVException(f"Something when seriously wrong. I could not find an unused column name. Please report this bug.")
+                raise CSVException("Something when seriously wrong. I could not find an unused column name. Please report this bug.")
             pass
         self._hdrs2idx[header] = idx
         pass
@@ -822,7 +822,7 @@ class CSVHeader:
         self._selected_idxs = self.headers_to_indexs(headers_spec)
         if not self._selected_idxs:
             if not self._row:
-                raise CSVException(f"Cannot process a CSV file with no columns.")
+                raise CSVException("Cannot process a CSV file with no columns.")
             self._selected_idxs = range(len(self._row))
         elif self._parent.has_header_row:
             # Find indexes that don't exist and "fill" the headers out.
@@ -950,7 +950,7 @@ class CSVReadWriteBase(ProcInfo):
     def set_header(self, row=None):
         """Set the CSVHeader."""
         if self._header is not None:
-            raise CSVException(f"Cannot call set_header() after having already set the header.")
+            raise CSVException("Cannot call set_header() after having already set the header.")
         if row:
             if isinstance(row, CSVHeader):
                 self._header = row
@@ -1101,7 +1101,7 @@ class CSVReadWriteBase(ProcInfo):
                 f"If you want to {action} {name}, maybe run from a different directory?"
             )
         if self._fp is not None:
-            raise CSVException(f"Cannot set filehandle to STDIN or STDERR when file_progress_bar is arleady set.")
+            raise CSVException("Cannot set filehandle to STDIN or STDERR when file_progress_bar is arleady set.")
         self._fp = self._fh
         if self._debug:
             self.debug(f"{action.capitalize()} STDIN")
@@ -1355,7 +1355,7 @@ class CSVProcessor(ProcInfo):
     @property
     def readers(self):
         """Get a readers iterator."""
-        for reader in  self._readers:
+        for reader in self._readers:
             yield reader
             pass
         pass
@@ -1425,7 +1425,7 @@ class CSVProcessor(ProcInfo):
     @staticmethod
     def help_create():
         """Print help about creaing a new column."""
-        print(f"""Generally:
+        print("""Generally:
 Examples:
 -C 'new_col = col_1 OPER col_2'
 
@@ -1472,23 +1472,23 @@ Examples:
             pass
         parser.add_argument('--debug', default=False, action='store_true', dest='debug_on', help="Turn debugging on.")  # noqa: E501
         parser.add_argument('--run-self-tests', default=False, action='store_true', dest='run_self_tests', help="Run self-tests, if any.")  # noqa: E501
-        parser.add_argument('-C',   '--for-cut', default=False, action='store_true', dest='for_cut', help="Output field numbers for cut. WARNING: 'cut' does not handle fields out of order.")  # noqa: E501
-        parser.add_argument('-H',   '--show-headers', default=False, action='store_true', dest='show_headers', help="Show the CSV headers and exit.")  # noqa: E501
-        parser.add_argument('-HL',  '--show-headers-like', default=False, dest='headers_like', help="Show the CSV headers that contain the string (case insensitive).")  # noqa: E501
-        parser.add_argument('-W',   '--no-wrap', default=False, dest='no_wrap', action='store_true', help="Do not attempt to wrap column info for --show-headers or --show-headers-like, just print one per line.")  # noqa: E501
-        parser.add_argument('-Z',   '--zero-based', default=False, action='store_true', dest='zero_based', help="Use zero-based indexing.")  # noqa: E501
-        parser.add_argument('-c',   '--columns', default=[], action='append', dest='input_columns', help="The columns to use from the CSV.")  # noqa: E501
-        parser.add_argument('-cr',  '--create-column', default=[], action='append', dest='created_columns', help="Create a mew column based on the specification (try -i create).")  # noqa: E501
-        parser.add_argument('-dw',  '--display-width', default=None, dest='display_width', type=int, help="Specify the width (in number of characters) of the screen. Used to display information. I'll do my best to guess using the $COLUMNS environment variable.")  # noqa: E501
-        parser.add_argument('-i',   '--info', choices=sorted(cls._info_map.keys()), dest="info", help='Get additional information on an argument or command.')
-        parser.add_argument('-m',   '--must-match', default=[], action='append', dest='must_match', help="Include only rows that match the provided criteria (try -i match).")  # noqa: E501
+        parser.add_argument('-C', '--for-cut', default=False, action='store_true', dest='for_cut', help="Output field numbers for cut. WARNING: 'cut' does not handle fields out of order.")  # noqa: E501
+        parser.add_argument('-H', '--show-headers', default=False, action='store_true', dest='show_headers', help="Show the CSV headers and exit.")  # noqa: E501
+        parser.add_argument('-HL', '--show-headers-like', default=False, dest='headers_like', help="Show the CSV headers that contain the string (case insensitive).")  # noqa: E501
+        parser.add_argument('-W', '--no-wrap', default=False, dest='no_wrap', action='store_true', help="Do not attempt to wrap column info for --show-headers or --show-headers-like, just print one per line.")  # noqa: E501
+        parser.add_argument('-Z', '--zero-based', default=False, action='store_true', dest='zero_based', help="Use zero-based indexing.")  # noqa: E501
+        parser.add_argument('-c', '--columns', default=[], action='append', dest='input_columns', help="The columns to use from the CSV.")  # noqa: E501
+        parser.add_argument('-cr', '--create-column', default=[], action='append', dest='created_columns', help="Create a mew column based on the specification (try -i create).")  # noqa: E501
+        parser.add_argument('-dw', '--display-width', default=None, dest='display_width', type=int, help="Specify the width (in number of characters) of the screen. Used to display information. I'll do my best to guess using the $COLUMNS environment variable.")  # noqa: E501
+        parser.add_argument('-i', '--info', choices=sorted(cls._info_map.keys()), dest="info", help='Get additional information on an argument or command.')
+        parser.add_argument('-m', '--must-match', default=[], action='append', dest='must_match', help="Include only rows that match the provided criteria (try -i match).")  # noqa: E501
         parser.add_argument('-mir', '--max-input-rows', default=0, dest='max_input_rows', type=int, help="Stop processing after this number of rows while reading input.")  # noqa: E501
         parser.add_argument('-mor', '--max-output-rows', default=0, dest='max_output_rows', type=int, help="Stop processing after this number of rows while reading output.")  # noqa: E501
-        parser.add_argument('-o',   '--output-file', default="STDOUT", dest='output_file', help="Save to this output file. If this is '-' or none is provided, output to STDOUT.")  # noqa: E501
-        parser.add_argument('-q',   '--quiet', default=0, dest='quiet', action='count', help="Decrease verbosity. Can have multiple.")  # noqa: E501
+        parser.add_argument('-o', '--output-file', default="STDOUT", dest='output_file', help="Save to this output file. If this is '-' or none is provided, output to STDOUT.")  # noqa: E501
+        parser.add_argument('-q', '--quiet', default=0, dest='quiet', action='count', help="Decrease verbosity. Can have multiple.")  # noqa: E501
         parser.add_argument('-sir', '--skip-input-rows', default=0, dest='skip_input_rows', type=int, help="Skip these number of rows while reading input. Useful if the header row and data do not start on the first line")  # noqa: E501
         parser.add_argument('-sor', '--skip-ouptut-rows', default=0, dest='skip_output_rows', type=int, help="Skip these number of ouptut rows.")  # noqa: E501
-        parser.add_argument('-v',   '--verbose', default=0, dest='verbosity', action='count', help="Increase verbosity. Can have multiple.")  # noqa: E501
+        parser.add_argument('-v', '--verbose', default=0, dest='verbosity', action='count', help="Increase verbosity. Can have multiple.")  # noqa: E501
         ProcInfo.set_argparse_parser(parser)
         tog = ProcInfo.toggler
         tog(['-missing-error'], "Raise an error if a column data is missing.", False, 'missing_error')  # noqa: E501
@@ -1539,7 +1539,7 @@ Examples:
             for reader in c._readers:
                 h = reader.header
                 fields = h.get_field_list(h.selected_headers, args.headers_like)
-                fields = ",".join([ str(x) for x in fields ])
+                fields = ",".join([str(x) for x in fields])
                 print(f"cut -d, -f {fields}")
                 pass
             sys.exit(0)

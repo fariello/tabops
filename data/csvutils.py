@@ -1310,7 +1310,7 @@ class CSVReader(CSVReadWriteBase):
 
 
 class CSVProcessor(ProcInfo):
-    """A convenience calss for dealing with CSV files / data."""
+    """A convenience class for dealing with CSV files / data."""
 
     _parser = None
     _info_map = None
@@ -1331,6 +1331,7 @@ class CSVProcessor(ProcInfo):
             self._mf = MultiFileProgress(filenames, self).start()
             self._files = self._mf.files
             self._fpbs = self._mf.file_progress_bars
+            pass
         elif isinstance(file_progress_bar, FileProgressBar):
             if len(filenames) > 1:
                 raise ValueError(
@@ -1474,20 +1475,21 @@ Examples:
         parser.add_argument('--run-self-tests', default=False, action='store_true', dest='run_self_tests', help="Run self-tests, if any.")  # noqa: E501
         parser.add_argument('-C', '--for-cut', default=False, action='store_true', dest='for_cut', help="Output field numbers for cut. WARNING: 'cut' does not handle fields out of order.")  # noqa: E501
         parser.add_argument('-H', '--show-headers', default=False, action='store_true', dest='show_headers', help="Show the CSV headers and exit.")  # noqa: E501
-        parser.add_argument('-HL', '--show-headers-like', default=False, dest='headers_like', help="Show the CSV headers that contain the string (case insensitive).")  # noqa: E501
+        parser.add_argument('-HL', '--show-headers-like', default=False, dest='headers_like', metavar='STRING', help="Show the CSV headers that contain STRING (case insensitive).")  # noqa: E501
         parser.add_argument('-W', '--no-wrap', default=False, dest='no_wrap', action='store_true', help="Do not attempt to wrap column info for --show-headers or --show-headers-like, just print one per line.")  # noqa: E501
         parser.add_argument('-Z', '--zero-based', default=False, action='store_true', dest='zero_based', help="Use zero-based indexing.")  # noqa: E501
-        parser.add_argument('-c', '--columns', default=[], action='append', dest='input_columns', help="The columns to use from the CSV.")  # noqa: E501
-        parser.add_argument('-cr', '--create-column', default=[], action='append', dest='created_columns', help="Create a mew column based on the specification (try -i create).")  # noqa: E501
+        parser.add_argument('-c', '--columns', default=[], action='append', dest='input_columns', metavar='SPEC', help="The columns to output from the CSV. For example, if a CSV file has columns a,b,c,d, you can specify -c 'a-c,b,d-a' (which is the same as -c '1-3,2,4-1' or -c '0-2,1,3-0' if --zero-based is provided) and the output columns will be a,b,c,b,d,c,b,a. Note that a range may be reversed and columns may be repeated.")  # noqa: E501
+        parser.add_argument('-cr', '--create-column', default=[], action='append', dest='created_columns', metavar='SPEC', help="Create a mew column based on the specification SPEC (try -i create).")  # noqa: E501
+        parser.add_argument('-hf', '--header-file', default=None, dest='header_file', metavar='FILE', help="Use the first line in FILE for the column header names.")  # noqa: E501
         parser.add_argument('-dw', '--display-width', default=None, dest='display_width', type=int, help="Specify the width (in number of characters) of the screen. Used to display information. I'll do my best to guess using the $COLUMNS environment variable.")  # noqa: E501
         parser.add_argument('-i', '--info', choices=sorted(cls._info_map.keys()), dest="info", help='Get additional information on an argument or command.')
-        parser.add_argument('-m', '--must-match', default=[], action='append', dest='must_match', help="Include only rows that match the provided criteria (try -i match).")  # noqa: E501
-        parser.add_argument('-mir', '--max-input-rows', default=0, dest='max_input_rows', type=int, help="Stop processing after this number of rows while reading input.")  # noqa: E501
-        parser.add_argument('-mor', '--max-output-rows', default=0, dest='max_output_rows', type=int, help="Stop processing after this number of rows while reading output.")  # noqa: E501
-        parser.add_argument('-o', '--output-file', default="STDOUT", dest='output_file', help="Save to this output file. If this is '-' or none is provided, output to STDOUT.")  # noqa: E501
+        parser.add_argument('-m', '--must-match', default=[], action='append', dest='must_match', metavar='SPEC', help="Include only rows that match the criteria specified in SPEC (try -i match).")  # noqa: E501
+        parser.add_argument('-mir', '--max-input-rows', default=0, dest='max_input_rows', type=int, metavar='INT', help="Stop processing after this number of rows while reading input.")  # noqa: E501
+        parser.add_argument('-mor', '--max-output-rows', default=0, dest='max_output_rows', type=int, metavar='INT', help="Stop processing after this number of rows while reading output.")  # noqa: E501
+        parser.add_argument('-o', '--output-file', default="STDOUT", dest='output_file', metavar='FILE', help="Save to this output file. If this is '-' or none is provided, output to STDOUT.")  # noqa: E501
         parser.add_argument('-q', '--quiet', default=0, dest='quiet', action='count', help="Decrease verbosity. Can have multiple.")  # noqa: E501
-        parser.add_argument('-sir', '--skip-input-rows', default=0, dest='skip_input_rows', type=int, help="Skip these number of rows while reading input. Useful if the header row and data do not start on the first line")  # noqa: E501
-        parser.add_argument('-sor', '--skip-ouptut-rows', default=0, dest='skip_output_rows', type=int, help="Skip these number of ouptut rows.")  # noqa: E501
+        parser.add_argument('-sir', '--skip-input-rows', default=0, dest='skip_input_rows', type=int, metavar='INT', help="Skip these number of rows while reading input. Useful if the header row and data do not start on the first line")  # noqa: E501
+        parser.add_argument('-sor', '--skip-ouptut-rows', default=0, dest='skip_output_rows', type=int, metavar='INT', help="Skip these number of ouptut rows.")  # noqa: E501
         parser.add_argument('-v', '--verbose', default=0, dest='verbosity', action='count', help="Increase verbosity. Can have multiple.")  # noqa: E501
         ProcInfo.set_argparse_parser(parser)
         tog = ProcInfo.toggler

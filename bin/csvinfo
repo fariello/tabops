@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+import sys
+import csv
+import argparse
+import unitable
+
+type_idxs = dict([(kind, i) for i, kind in enumerate("row,null,int,float,str,missing".split(","))])
+row_num = 0
+
+
+def _count_type(col_types, col_num, type_str):
+    type_idx = type_idxs[type_str]
+    # print(type_idx)
+    col_types[col_num][type_idx] += 1
+    return type_str
+
+
+def _count_col_types(col_num, val, col_types):
+    _count_type(col_types, col_num, 'row')
+    if val == '':
+        return _count_type(col_types, col_num, 'null')
+    try:
+        int(val)
+        return _count_type(col_types, col_num, 'int')
+    except ValueError:
+        pass
+    try:
+        float(val)
+        return _count_type(col_types, col_num, 'float')
+    except ValueError:
+        pass
+    return _count_type(col_types, col_num, 'str')
+
+
+def count_col_types(row, row_num, col_types):
+    if not col_types:
+        col_types += [[0] * len(type_idxs)] * len(row)
+    elif len(col_types) < len(row):
+        col_types += [[0] * (len(type_idxs) - 1) + [row_num - 1]] * (len(row) - len(col_types))
+    elif len(row) < len(col_types):
+        for col_num in range(len(row), len(col_types)):
+            col_types[col_num][type_idxs['missing']] += 1
+            pass
+        pass
+    tmp = row
+    for col_num, val in enumerate(row):
+        tmp[col_num] = _count_col_types(col_num, val, col_types)
+        pass
+    # import numpy as np
+    # print(np.array(row))
+    # print(np.array(tmp))
+    # print(col_types)
+    # print()
+    # if row_num > 4:
+    #     exit()
+    pass
+
+
+def count_missing(row, row_num, missing):
+    if not missing:
+        missing += [0] * len(row)
+        return
+    if len(missing) < len(row):
+        missing += [row_num - 1] * (len(row) - len(missing))
+        return
+    if len(row) < len(missing):
+        for i in range(len(missing), len(row)):
+            missing[i] += 1
+            pass
+        pass
+    pass
+
+
+def add_col_info_row(table_rows, start_col, end_col, col_info):
+    num_cols = end_col - start_col + 1
+    if num_cols == '1':
+        table_rows.append([f"{end_col}", num_cols] + col_info)
+    elif num_cols == '2':
+        table_rows.append([f"{start_col}, {end_col}", num_cols] + col_info)
+    else:
+        table_rows.append([f"{start_col} ... {end_col}", num_cols] + col_info)
+        pass
+    pass
+
+
+def load_file(args):
+    row_num_cols_info = {}
+    row_num, col_types, missing = 0, [], []
+    with open(args.file, 'r') as fh:
+        reader = csv.reader(fh)
+        for row in reader:
+            row_num += 1
+            num_cols = len(row)
+            if num_cols not in row_num_cols_info:
+                row_num_cols_info[num_cols] = 1
+            else:
+                row_num_cols_info[num_cols] += 1
+                pass
+            count_col_types(row, row_num, col_types)
+            count_missing(row, row_num, missing)
+            pass
+        pass
+    return row_num, col_types, missing, row_num_cols_info
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description='Gives information about rows in a CSV file.',
+    )
+    parser.add_argument('file', help="CSV file. Use '-' for STDIN.")  # noqa: E501
+    parser.add_argument('--debug', default=False, action='store_true', dest='debug_on', help="Turn debugging on.")  # noqa: E501
+    parser.add_argument('--verbose', '-v', default=1, dest='verbosity', action='count', help="Increase verbosity. Can have multiple.")  # noqa: E501
+    parser.add_argument('--quiet', '-q', default=0, dest='quiet', action='count', help="Decrease verbosity. Can have multiple.")  # noqa: E501
+    args = parser.parse_args()
+    args.verbosity = args.verbosity - args.quiet
+    row_num, col_types, missing, row_num_cols_info = load_file(args)
+    if len(row_num_cols_info) == 1:
+        # print(list(row_num_cols_info.items())[0])
+        num_cols, num_rows = list(row_num_cols_info.items())[0]
+        print(f"All {num_rows:,d} rows had {num_cols:,d} columns")
+    else:
+        print(f"Rows had {len(row_num_cols_info):,d} different numbers of columns:")
+        table = unitable.UniTable(max_width=0)
+        table.set_style('very_light').add_row(['Num Cols', 'Row Count'])
+        table.set_cols_align("rr").set_cols_dtype("tt")
+        for num_cols in sorted(row_num_cols_info.keys()):
+            num_rows = f"{row_num_cols_info[num_cols]:,d}"
+            num_cols = f"{num_cols:,d}"
+            table.add_row([num_cols, num_rows])
+            pass
+        print(table.draw())
+        pass
+    prev_col_info, start_col, table_rows = None, 0, []
+    for i, col_info in enumerate(col_types):
+        if prev_col_info == col_info:
+            continue
+        # print(col_info)
+        if start_col > 0:
+            add_col_info_row(table_rows, start_col, i, prev_col_info)
+            pass
+        start_col = i + 1
+        prev_col_info = col_info
+        pass
+    add_col_info_row(table_rows, start_col, i, col_info)
+    import pandas as pd
+    df = pd.DataFrame(table_rows, columns=['Cols', 'Col Count', 'Num Cells', 'Nulls', 'Ints', 'Floats', 'Str', 'Missing'])
+    if df.shape[0] > 1:
+        totals = df.sum(numeric_only=True)
+        totals.name = 'Tot'
+        totals['Cols'] = f"{1} ... {totals['Col Count']}"
+        df = df.append(totals)
+        pass
+    for i in range(2, len(df.columns) - 1):
+        prev_col = df.columns[(i * 2) - 1]
+        # total = df[prev_col]['Tot']
+        # percentages = [f"{(x*100)/total:0.1f}%" for x in df[prev_col]]
+        # print(df[prev_col])
+        # df.insert(i * 2, f"{prev_col} %", percentages)
+        # df.insert(i * 2, f"{''.join([x[0] for x in prev_col.split()])}%", percentages)
+        # print(prev_col)
+        df.insert(i * 2, f"{''.join([x[:3] for x in prev_col.split()])}%", [float(f"{x:0.1f}") for x in df[prev_col] * 100 / df['Num Cells']])
+        pass
+    # print(df.values.tolist())
+    table = unitable.UniTable(max_width=0)
+    table.set_style('very_light').add_row(df.columns.tolist())
+    table.set_cols_align("r" * len(df.columns)).set_cols_dtype("t" * len(df.columns))
+    for row in df.values.tolist():
+        table.add_row(row)
+        pass
+    print(table.draw())
+    sys.exit(0)
+    pass

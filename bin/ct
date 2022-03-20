@@ -1,0 +1,800 @@
+#!/usr/bin/env python3
+import sys
+import csv
+import argparse
+import unitable
+import re
+import math
+from general.procs import ProcInfo
+from general.fileprogress import MultiFileProgress, FileProgressBar
+from typing import Any
+
+
+class ColInfo:
+
+    _max_unique = 100
+    _track_uniq = True
+
+    @property
+    def track_unique(self) -> int:
+        if self == ColInfo:
+            return self._track_unique
+        return type(self)._track_unique
+
+    @track_unique.setter
+    def track_unique(self, val: bool) -> None:
+        if self == ColInfo:
+            self._track_unique = val
+        else:
+            type(self)._track_unique = val
+            pass
+        pass
+
+    @property
+    def max_unique(self) -> int:
+        if self == ColInfo:
+            return self._max_unique
+        return type(self)._max_unique
+
+    @max_unique.setter
+    def max_unique(self, val: int) -> None:
+        if self == ColInfo:
+            self._max_unique = val
+        else:
+            type(self)._max_unique = val
+            pass
+        pass
+
+    def __init__(self):
+        self.n = 0
+        self.nulls = 0
+        self.missing = 0
+        self.sum = 0
+        self._finalized = False
+        pass
+
+    def _add2attr(self, val: float, attr: str) -> None:
+        return setattr(self, attr, getattr(self, attr, 0) + val)
+
+    def _setif(self, is_min: bool, val: float, attr: str) -> None:
+        current = getattr(self, attr, None)
+        if is_min:
+            if current is None or val < current:
+                return setattr(self, attr, val)
+            return None
+        if current is None or val > current:
+            return setattr(self, attr, val)
+        return None
+
+    def _track_val(self, num: float, val: Any, attr: str) -> None:
+        self._add2attr(attr + '_n', 1)
+        self._add2attr(attr + '_sum', num)
+        self._setif(True, num, attr + '_min')
+        self._setif(False, num, attr + '_max')
+        key = val
+        if attr == 'int' or attr == 'float':
+            self.sum += num
+            if self.track_unique:
+                if attr == 'int':
+                    key = num
+                else:
+                    key = f"~{num:0.1e}"
+                    pass
+                pass
+            pass
+        if self.track_unique:
+            uattr = attr + '_uniq'
+            if not hasattr(self, uattr):
+                setattr(self, uattr, {})
+                pass
+            uniques = getattr(self, uattr)
+            if len(uniques) > self.max_unique + 1:
+                return
+            if key not in uniques:
+                uniques[key] = 1
+            else:
+                uniques[key] += 1
+                pass
+            pass
+        return
+
+    def add_cell(self, val: Any) -> None:
+        if self._finalized:
+            raise Exception(f"Cannot add cell info after {type(self).__name__} has been finalized.")
+        self.n += 1
+        if '' == val or val is None:
+            self.nulls += 1
+            return
+        try:
+            num = int(val)
+            attr = 'int'
+        except ValueError:
+            try:
+                num = float(val)
+                attr = 'float'
+            except ValueError:
+                num = len(val)
+                attr = 'str'
+                pass
+            pass
+        return self._track_val(num, val, attr)
+
+    def finalize(self, group: 'ColInfoGroup', idx: int, orig_name: str, name: str) -> 'ColInfo':
+        self.idx = idx
+        self.orig_name = orig_name
+        self.name = name
+        if self._finalized:
+            raise Exception(f"Cannot finalize a {type(self).__name__} more than once.")
+        num_rows = self.group.num_rows
+        if self.n != num_rows:
+            self.missing = num_rows - self.n
+            pass
+        nums, num_sum = 0, 0
+        for attr in ['int', 'float', 'str']:
+            n = getattr(self, attr + '_n', 0)
+            setattr(self, attr + '_n', n)
+            if not n:
+                setattr(self, attr + '_min', None)
+                setattr(self, attr + '_max', None)
+                setattr(self, attr + '_sum', None)
+                setattr(self, attr + '_mean', None)
+                setattr(self, attr + '_per', 0.)
+            else:
+                tot = getattr(self, attr + '_sum')
+                if attr in {'int', 'float'}:
+                    nums += n
+                    num_sum += tot
+                    pass
+                setattr(self, attr + '_mean', tot / n)
+                setattr(self, attr + '_per', 100 * n / num_rows)
+                pass
+            pass
+        pass
+
+
+class ColInfoGroup:
+
+    def __init__(self, proc: 'Proc'):
+        self.proc = proc
+        self._row_length_counts = {}
+        self.col_info = []
+        self._row_count = 0
+        pass
+
+    def add_row(self, row: list):
+        self._row_count += 1
+        row_len = len(row)
+        if row_len > len(self.col_info):
+            self._row_length_counts[row_len] = 0
+            while row_len > len(self.col_info):
+                self.col_info.append(ColInfo())
+                pass
+            pass
+        self._row_length_counts[row_len] += 1
+        pass
+
+    @property
+    def num_rows(self) -> int:
+        return self._row_count
+
+    pass
+
+
+class Proc(ProcInfo):
+    """Search, cut, and manipulate a CSV file."""
+
+    def help_evals(self):
+        t1 = unitable.UniTable()
+        t1.set_max_width(80)
+        t1.set_style('very_light')
+        t1.set_cols_align("clll")
+        t1.add_row(["Op", "Desc", "Numeric\nValues", "Text/String"])
+        t1.add_row(["=", "equals", "Yes", "Yes, whole string must be equal to"])
+        t1.add_row(["!=", "not equal to", "Yes", "Yes"])
+        t1.add_row(["<", "less than", "Yes", "Yes. 'a' is less than 'b'"])
+        t1.add_row([">", "greater than", "Yes", "Yes. 'c' is greater than 'b'"])
+        t1.add_row(["<=", "less than or\nequal to", "Yes", "Yes. 'a' is less than 'b'"])
+        t1.add_row([">=", "greater than or\nequal to", "Yes", "Yes. 'c' is greater than 'b'"])
+        t1.add_row(["~", "contains", "No", "Yes. 'abcdefg' contains 'bcd' but not 'dcb'"])
+        t1.add_row(["~=", "matches regex", "No", "Yes."])
+        t1.add_row(["!=", "does not match regex", "No", "Yes."])
+        t1.add_row(["^=", "starts with", "No", "Yes. 'abcdefg' ends with 'efg' but not 'def'"])
+        t1.add_row(["$=", "ends with", "No", "Yes. 'abcdefg' starts with 'abc' but not 'def'"])
+        t1.add_row(["abs(val)", "absolute value or val.", "Yes", "No"])
+
+        t2 = unitable.UniTable()
+        t2.set_max_width(80)
+        t2.set_style('very_light')
+        t2.set_cols_align("ll")
+        t2.add_row(["Function", "Description"])
+        t2.add_row(["abs(<thing>)", "The absolute value of <thing> if and only if <thing> is a numeric value."])
+        t2.add_row(["col(<thing>)", "Force interpreting <thing> as a column index or column header."])
+        t2.add_row(["ceil(<thing>)", "Perform a math.ceil() operation on <thing>."])
+        t2.add_row(["floor(<thing>)", "Perform a math.floor() operation on <thing>."])
+        t2.add_row(["concat(<str>,<thing1>,<thing2>...)", "Equivalent of '<str>'.join([<thing1>,<thing2>,...])."])
+        t2.add_row(["float(<thing>)", "Force interpreting <thing> as an float."])
+        t2.add_row(["int(<thing>)", "Force interpreting <thing> as an integer."])
+        t2.add_row(["str(<thing>)", "Force interpreting <thing> as a string."])
+        text = f"""
+
+You can include or exclude rows by checking values in columns using the
+following format for both --require and --exclude where the rows will be
+included if and only if the comparison is True and will be excluded if the
+comparison is True respectively. Using --require as the example, the format of
+the argument is as follows:
+
+    --require '<thing1><operator><thing2>'
+
+where valid operators are described below. <thing1>, <operator>, <thing2> can be
+separated by spaces. The <thing1> can be one of a number of items. If the input
+CSV file has a header row and <thing1> or <thing2> are one of those headers,
+they will be interpreted as being the contents of the column with that
+header. For example, assuming a CSV file with the following content:
+
+           col 1, col 2, col 3, col 4, col 5, col 6, col 7, col 8
+  row 0 ->     A,     B,     C,     D,     E,     F,     G,     G
+  row 1 ->     1,     2,     3,     4,     5,     6,     7,     8
+  row 2 ->     1,     1,     1,     1,     1,     1,     1,     1
+  row 3 ->     a,     b,     c,     d,     e,     f,     g,     h
+  row 4 ->     h,     g,     f,     e,     d,     c,     b,     a
+  row 5 ->     A,    AA,     A,     A,     A,     A,     A,     A
+
+Then if --require is:
+
+'A = 1' will include rows 1 and 2 but not any others.
+
+
+'A = A' will include all rows because 'A' is a header and you
+    are comparing the content of 'A' with the contents of 'A' and they will always
+    be equal.
+
+'A = str(A)' will include only rows were col 1 contains the entire string 'A' (row 5)
+
+'A ~= str(A)' will include only rows were col 1 contains string 'A' anywhere in the cell.
+
+'1 = 1' will include all rows because 1 = 1
+
+'col(1) = 1' will include rows 1 and 2 but not any others.
+
+'col(A) = col(D) - col(C)' will include row 2 since 1 = 4 - 3
+
+'B = concat(A,C)' will include row 5 since 'AA' is equal to 'A' and 'A' concatenated together.
+
+'G = 7' will include row 1 but 'G = 8' will not. When duplicate headers exist,
+    the next one gets G_1, G_2, G_3 ect.
+
+Valid Operators:
+{t1.draw()}
+
+Valid Functions:
+{t2.draw()}
+"""
+        return print(text)
+
+    def __init__(self):
+        """Init this object."""
+        parser = argparse.ArgumentParser(
+            prog=ProcInfo.MAIN_BASENAME,
+            description='Search, cut, and manipulate a CSV file..',
+            add_help=False,
+        )
+        parser.add_argument('files', nargs='*', metavar='file', help="Input CSV. Use '-' for STDIN.")  # noqa: E501
+        parser.add_argument('-o', '--output-file', default=None, dest='output_file', metavar='file', help="Input CSV. Use '-' for STDOUT.")  # noqa: E501
+        parser.add_argument('-d', '--debug', default=False, action='store_true', dest='debug_on', help="Turn debugging on.")  # noqa: E501
+        parser.add_argument('-p', '--progress', default=False, action='store_true', dest='progress', help="Show progress bar.")  # noqa: E501
+        parser.add_argument('-z', '--zero-based', default=False, action='store_true', dest='zero_based', help="Use zero-based indexing (first column is 0) in stead of 1-based (first column is 1).")  # noqa: E501
+        parser.add_argument('-v', '--verbose', default=-1, dest='verbosity', action='count', help="Increase verbosity. Can have multiple.")  # noqa: E501
+        parser.add_argument('-q', '--quiet', default=0, dest='quiet', action='count', help="Decrease verbosity. Can have multiple.")  # noqa: E501
+        parser.add_argument('-h', '--help', default=[], nargs='?', choices=['evals'], dest='help', action='append', help='Print help on this program or some topic.')  # noqa: E501
+        parser.add_argument('-c', '--cols', default=[], action='append', dest='output_columns', metavar='cols', help="The columns to output from the CSV. For example, if a CSV file has columns a,b,c,d, you can specify -c 'a-c,b,d-a' (which is the same as -c '1-3,2,4-1' or -c '0-2,1,3-0' if --zero-based is provided) and the output columns will be a,b,c,b,d,c,b,a. Note that a range may be reversed and columns may be repeated.")  # noqa: E501
+        parser.add_argument('-hf', '--header-file', default=None, dest='header_file', metavar='file', help="Use the first line in FILE for the column header names.")  # noqa: E501
+        parser.add_argument('-req', '--require', default=[], action='append', dest='requires', metavar='eval', help="Include only rows that match the criteria specified.  See --help evals")  # noqa: E501
+        parser.add_argument('-rt', '--require-type', default='AND', choices=['AND', 'OR'], dest='require_type', help="If 'AND', all --require options must be met for rows to be included, if 'OR', only one needs to be met.")  # noqa: E501
+        parser.add_argument('-ex', '--exclude', default=[], action='append', dest='excludes', metavar='eval', help="Exclude rows that match the criteria specified.  See --help evals")  # noqa: E501
+        parser.add_argument('-mir', '--max-input-rows', default=0, dest='max_input_rows', type=int, metavar='num', help="Stop processing after this number of rows while reading input.")  # noqa: E501
+        parser.add_argument('-mor', '--max-output-rows', default=0, dest='max_output_rows', type=int, metavar='num', help="Stop processing after this number of rows while reading output.")  # noqa: E501
+        parser.add_argument('-sir', '--skip-input-rows', default=0, dest='skip_input_rows', type=int, metavar='num', help="Skip these number of rows while reading input. Useful if the header row and data do not start on the first line")  # noqa: E501
+        parser.add_argument('-sor', '--skip-ouptut-rows', default=0, dest='skip_output_rows', type=int, metavar='num', help="Skip these number of ouptut rows.")  # noqa: E501
+        ProcInfo.set_argparse_parser(parser)
+        tog = ProcInfo.toggler
+        tog(['log'], "Log information to a log file.", False, 'do_log')  # noqa: E501
+        tog(['kei', '-keep-empty-input'], "Keep empty rows read from input.", True, 'keep_empty_in')  # noqa: E501
+        tog(['keo', '-keep-empty-output'], "Keep empty rows in output.", True, 'keep_empty_out')  # noqa: E501
+        tog(['header'], "Input CSV has a header row.", True, 'header_in')  # noqa: E501
+        args = parser.parse_args()
+        args.verbosity = 1 + args.verbosity - args.quiet
+        super().__init__(args, log=args.do_log, stderr=True)
+        if args.help:
+            helpers = {'evals': self.help_evals, }
+            for what in args.help:
+                if what is None:
+                    parser.print_help()
+                else:
+                    helpers[what]()
+                    pass
+                pass
+            return sys.exit(0)
+        if not self.args.files:
+            self.warn("No files provided, reading from STDIN.", lvl=1)
+            self.fp = sys.stdin
+            self.reader = csv.reader(self.fp)
+        else:
+            if len(self.args.files) == 1:
+                if self.args.progress:
+                    self.fp = FileProgressBar(self.args.files[0], self, fh=sys.stderr)
+                    self.reader = csv.reader(self.fp.reader())
+                else:
+                    self.fp = self.open(self.args.files[0], 'r')
+                    self.reader = csv.reader(self.fp)
+                    pass
+                pass
+            else:
+                self.fp = MultiFileProgress(self.args.files, self, fh=sys.stderr)
+                self.reader = csv.reader(self.fp.reader())
+                pass
+            pass
+        if self.args.output_file is None or self.args.output_file in {'-', 'STDOUT'}:
+            self.warn("No output file provided, writing to STDOUT.", lvl=1)
+            self.output_fh = sys.stdout
+        else:
+            self.output_fh = self.open(self.args.output_file, 'w')
+            pass
+        self.writer = csv.writer(self.output_fh)
+        self._init_funcs()
+        self._eval_exceptions = {}
+        self._header_row = None
+        self.req_all = True if self.args.require_type == 'AND' else False
+        pass
+
+    def _str2num(self, val):
+        try:
+            return int(val)
+        except ValueError:
+            pass
+        try:
+            return float(val)
+        except ValueError:
+            pass
+        return val
+
+    def _get_col_idx(self, colspec: str, show_errors: bool = False, msg: str = '') -> int:
+        if colspec in self.h2i:
+            return self.h2i[colspec]
+        try:
+            return int(colspec) if self.args.zero_based else int(colspec) - 1
+        except ValueError:
+            pass
+        if show_errors:
+            self.error(f"'{colspec}' is neiher a column name or a column index.{msg}")
+            pass
+        return None
+
+    _col = _get_col_idx
+
+    def _append_col_idxs(self, col_idxs: list, colspec: str) -> None:
+        if colspec in self.h2i:
+            return col_idxs.append(self.h2i[colspec])
+        try:
+            idx = int(colspec) if self.args.zero_based else int(colspec) - 1
+            return col_idxs.append(idx)
+        except ValueError:
+            pass
+        if ',' in colspec:
+            for colspec in colspec.split(','):
+                self._append_col_idxs(col_idxs, colspec)
+                pass
+            return
+        if '-' in colspec:
+            first, second = colspec.split('-', 1)
+            if '-' in second:
+                return self.error(f"Unable to understand column specification '{colspec}'.")
+            first = self._get_col_idx(first, True, f" From '{colspec}'")
+            second = self._get_col_idx(second, True, f" From '{colspec}'")
+            if first is None or second is None:
+                return None
+            incr = 1 if first < second else -1
+            col_idxs += list(range(first, second + incr, incr))
+            return None
+        return self.error(f"Unable to understand column specification '{colspec}'.")
+
+    def get_output_col_idxs(self) -> 'Proc':
+        if not self.args.output_columns:
+            self._output_cols = None
+            self._max_output_col = None
+            self.info("Outputting all columns.")
+            return self
+        col_idxs = []
+        for colspec in self.args.output_columns:
+            self._append_col_idxs(col_idxs, colspec)
+            pass
+        self._output_cols = col_idxs
+        self._max_output_col = max(col_idxs)
+        self.exit_errors()
+        self.info(f"output_columns={[x + (0 if self.args.zero_based else 1) for x in col_idxs]}")
+        return self
+
+    @property
+    def header_row(self):
+        return self._header_row
+
+    def set_header_row(self, row) -> None:
+        # self.info(f"set_header_row({row})")
+        if self._header_row is not None:
+            raise ValueError("Cannot call set_header_row more than once.")
+        self.h2i, self._header_row = {}, row
+        if self.args.header_file:
+            with self.open(self.args.header_file, 'r') as fh:
+                self._header_row = next(csv.reader(fh))
+                pass
+        elif self.args.header_in and not row:
+            self._header_row = next(self.reader)
+            pass
+        for idx, header in enumerate(self._header_row):
+            count = 1
+            if header in self.h2i:
+                while f"{header}_{count}" in self.h2i:
+                    count += 1
+                    pass
+                new_header = f"{header}_{count}"
+                self.warn(f"Another column with header '{header}' found, renaming to '{new_header}'")
+                self.h2i[new_header] = idx
+            else:
+                self.h2i[header] = idx
+                pass
+            pass
+        self.get_output_col_idxs()
+        pass
+
+    def _abs(self, val: Any) -> Any:
+        try:
+            return abs(float(val))
+        except ValueError:
+            pass
+        return None
+
+    def _ceil(self, val: Any) -> Any:
+        try:
+            return math.ceil(float(val))
+        except ValueError:
+            pass
+        return None
+
+    def _floor(self, val: Any) -> Any:
+        try:
+            return math.floor(float(val))
+        except ValueError:
+            pass
+        return None
+
+    def _concat(self, val: str) -> Any:
+        raise ValueError("TODO: Not implemented yet.")
+
+    def _float(self, val: Any) -> Any:
+        try:
+            return float(val)
+        except ValueError:
+            pass
+        return None
+
+    def _int(self, val: Any) -> Any:
+        try:
+            return int(float(val))
+        except ValueError:
+            pass
+        return None
+
+    def _str(self, val: Any) -> Any:
+        return str(val)
+
+    def _init_funcs(self) -> None:
+        self._functions = {
+            'abs': {
+                'ex': 'abs(<thing>)',
+                'desc': 'The absolute value of <thing> if and only if <thing> is a numeric value.',
+                'func': self._abs
+            },
+            'col': {
+                'ex': 'col(<thing>)',
+                'desc': 'Force interpreting <thing> as a column index or column header.',
+                'func': self._col
+            },
+            'ceil': {
+                'ex': 'ceil(<thing>)',
+                'desc': 'Perform a math.ceil() operation on <thing>.',
+                'func': self._ceil
+            },
+            'floor': {
+                'ex': 'floor(<thing>)',
+                'desc': 'Perform a math.floor() operation on <thing>.',
+                'func': self._floor,
+            },
+            'concat': {
+                'ex': 'concat(<str>,<thing1>,<thing2>...)',
+                'desc': 'Equivalent of \'<str>\'.join([<thing1>,<thing2>,...]).',
+                'func': self._concat,
+            },
+            'float': {
+                'ex': 'float(<thing>)',
+                'desc': 'Force interpreting <thing> as a float.',
+                'func': self._float,
+            },
+            'int': {
+                'ex': 'int(<thing>)',
+                'desc': 'Force interpreting <thing> as an integer.',
+                'func': self._int,
+            },
+            'str': {
+                'ex': 'str(<thing>)',
+                'desc': 'Force interpreting <thing> as an integer.',
+                'func': self._str,
+            },
+        }
+        self._operators = {}
+        defs = "=,==,==,==,!=,!=,<,<,>,>,<=,<=,>=,>=".split(",")
+        self._maths_opers = dict(zip(*[iter(defs)] * 2))
+        defs = "~,cont,~=,reg,~!,nreg,^=,stw,$=enw".split(',')
+        self._operator_re = re.compile(r'([!<>~^$=]=?)')
+        self._function_split_re = re.compile(r'([a-z]{3,}\([^\)]+\))')
+        self._function_re = re.compile(r'([a-z]{3,})\(([^\)]+)\)')
+        self._nested_parens_re = re.compile(r'\([^)]*\(')
+        self._maths_split_re = re.compile(r'\s*([+\-\*/%]+)\s*')
+        self._re_cache = []
+        return
+
+    def _get_col_getter(self, spec: str, is_numeric: bool = False):
+        parts = (
+            f"self._float(row[{self.h2i[spec]}])"
+            if is_numeric else
+            f"row[{self.h2i[spec]}]"
+        )
+        # self.info(f"_get_col_getter('{spec}', {is_numeric}) returning: '{parts}'")
+        return parts
+
+    def _get_function_getter(self, spec: str, is_numeric: bool = False):
+        # self.info(f"_get_function_getter('{spec}', {is_numeric})")
+        if self._nested_parens_re.search(spec):
+            self.err(f"nested functions such as those in '{spec}' are not currently supported.")
+            return None
+        parts = []
+        for substr in self._function_split_re.split(spec):
+            # self.info(f"_get_function_getter('{spec}', {is_numeric}) working on '{substr}'")
+            if self._function_re.search(substr):
+                funcname, value = self._function_re.findall(substr)[0]
+                if funcname == 'concat':
+                    values = value.split(",")
+                    value = []
+                    if len(values) < 3:
+                        self.error(f"concat() takes at least 3 paramters, not {len(values)}: {substr}.")
+                        continue
+                    for val in values:
+                        value.append(self._get_value_getter(val))
+                        pass
+                    parts.append("''.join(" + ",".join(values) + ")")
+                else:
+                    value = self._get_value_getter(value)
+                    if not hasattr(self, f"_{funcname}"):
+                        self.error(f"Don't know what the {funcname}() function is.")
+                        parts.append(f"self._{funcname}({value})")
+                        pass
+                    else:
+                        parts.append(self._get_value_getter(substr))
+                        pass
+                    pass
+                pass
+            pass
+        parts = "(" + " ".join(parts) + ")"
+        # self.info(f"_get_function_getter('{spec}', {is_numeric}) returning: '{parts}'")
+        return parts
+
+    def _get_value_getter(self, spec: str, is_numeric: bool = False):
+        # self.info(f"_get_value_getter('{spec}', {is_numeric})")
+        # self.info(f"self.h2i={self.h2i}")
+        if spec in self.h2i:
+            return self._get_col_getter(spec, is_numeric)
+        if self._function_re.search(spec):
+            return self._get_function_getter(spec, is_numeric)
+        parts = []
+        if self._maths_split_re.search(spec):
+            for x in self._maths_split_re.split(spec):
+                # self.info(f"_get_value_getter('{spec}', {is_numeric}) working on '{x}'")
+                if x in self._maths_opers:
+                    parts.append(self._maths_opers[x])
+                else:
+                    parts.append(self._get_value_getter(x))
+                    pass
+                pass
+            parts = "(" + " ".join(parts) + ")"
+            pass
+        elif spec in self.h2i:
+            parts = self._get_col_getter(spec, is_numeric)
+        else:
+            parts = spec if self._is_numeric(spec) else f"'{spec.encode('unicode_escape').decode('utf-8')}'"
+            pass
+        # self.info(f"_get_value_getter('{spec}', {is_numeric}) returning: '{parts}'")
+        return parts
+
+    def _get_re_func(self, spec, first, second, negate: bool = False):
+        ret_true = 'False' if negate else 'True'
+        ret_false = 'True' if negate else 'False'
+        try:
+            idx = len(self._re_cache)
+            self._re_cache.append(re.compile(second))
+            first = self._get_value_getter(first, False)
+            # self.info(f"re.compile('{second}')")
+            return f"{ret_true} if self._re_cache[{idx}].search({first}) else {ret_false}"
+            # return (
+            #     f"print(f'{{self._re_cache[{idx}].pattern}} "
+            #     f"{{\"did\" if self._re_cache[{idx}].search({first}) else \"did not\"}} "
+            #     f"match {first}=\"{{{first}}}\"')"
+            # )
+        except re.error:
+            self.error(f"'{spec}' contained an invalid regular expression '{second}'.")
+            return None
+        pass
+
+    def _is_numeric(self, val: str) -> bool:
+        try:
+            float(val)
+            return True
+        except ValueError:
+            pass
+        return False
+
+    def _build_func(self, spec: str) -> str:
+        try:
+            first, oper, second = self._operator_re.split(spec, 1)
+        except (ValueError, TypeError) as err:
+            self.error(f"'{spec}' is an invalid evaluation specification ({err}). See --help evals.")
+            raise err
+            return None
+        if oper == '~=':
+            return self._get_re_func(spec, first, second, False)
+        if oper == '~!':
+            return self._get_re_func(first, second, True)
+        if self._function_re.findall(first) + self._function_re.findall(second):
+            self.error(f"'{spec}' uses functions which are not implemented yet.")
+            return None
+        if oper in self._maths_opers:
+            oper = self._maths_opers[oper]
+            pass
+        return " ".join([
+            self._get_value_getter(first, self._is_numeric(second)),
+            oper,
+            self._get_value_getter(second, self._is_numeric(first))])
+
+    def _get_func(self, spec: str, arg: str) -> Any:
+        func_name = f"__anon_func_{len(self._built_functions)}"
+        func_body = self._build_func(spec)
+        func_def = f"""def {func_name}(self, row):
+    try:
+        return {func_body}
+    except Exception:
+        if '{spec}' not in self._eval_exceptions:
+            self._eval_exceptions['{spec}'] = 1
+        else:
+            self._eval_exceptions['{spec}'] += 1
+            pass
+        pass
+    return False
+"""
+        try:
+            exec(func_def)
+        except Exception as err:
+            self.error(f"{arg} '{spec}' failed to compile ({err}). There may be additional errors above.")
+            self.error(f"Offending code:\n{func_def}")
+            raise err
+        # self.info(f"Create:\n{func_def}")
+        pass
+        func = eval(func_name)
+        self._built_functions.append(func)
+        setattr(self, func_name, func)
+        return {'name': func_name, 'code': func_def, 'func': func, }
+
+    def _compile_reqs(self, reqs: list, arg: str) -> list:
+        # print(reqs)
+        new_reqs = []
+        for req in reqs:
+            new_reqs.append(self._get_func(req, arg))
+            pass
+        return new_reqs
+
+    def compile_requirements(self) -> None:
+        self._built_functions = []
+        if self.args.requires:
+            self.args.requires = self._compile_reqs(self.args.requires, '--require')
+            pass
+        if self.args.excludes:
+            self.args.excludes = self._compile_reqs(self.args.excludes, '--exclude')
+            pass
+        self.exit_errors()
+        pass
+
+    def _keep_row(self, row):
+        if self.args.skip_input_rows and self._rows_in < self.args.skip_input_rows:
+            return False
+        if self.args.max_input_rows and self._rows_in > self.args.max_input_rows:
+            return False
+        if self.req_all:
+            for req in self.args.requires:
+                # self.info(f"Checking {(req['code'])}")
+                if not req['func'](self, row):
+                    # self.warn("Failed.")
+                    return False
+                else:
+                    # self.info("Succeeded.")
+                    pass
+                pass
+            pass
+        else:
+            ok = False
+            for req in self.args.requires:
+                if req['func'](self, row):
+                    ok = True
+                    break
+                pass
+            if not ok:
+                return False
+            pass
+        if any([x(self, row) for x in self.args.excludes]):
+            return False
+        return True
+
+    def _get_output_row(self, row: list) -> list:
+        if self._output_cols is None:
+            return row
+        if self._max_output_col >= len(row):
+            row += [None] * (self._max_output_col + 1 - len(row))
+            pass
+        return [row[i] for i in self._output_cols]
+
+    def run(self):
+        """Run this ct"""
+        if not any([
+                self.args.output_columns,
+                self.args.requires,
+                self.args.excludes,
+                self.args.help,
+                self.args.max_input_rows,
+                self.args.max_output_rows,
+                self.args.skip_input_rows,
+                self.args.skip_output_rows,
+                not self.args.keep_empty_in,
+                not self.args.keep_empty_out,
+                False, ]):
+            self.fatal(f"{ProcInfo.MAIN_BASENAME}: Subbornly refusing to do nothing.")
+        self._in_columns = ColInfoGroup(self)
+        self._rows_in, self._rows_out = 0, 0
+        for input_row in self.reader:
+            self._rows_in += 1
+            if self._rows_in == 1:
+                if self.args.header_in:
+                    self.set_header_row(input_row)
+                    self.compile_requirements()
+                    self.writer.writerow(self._get_output_row(input_row))
+                    continue
+                else:
+                    self.set_header_row([f"col_{i+1}" for i in range(len(input_row))])
+                    self.compile_requirements()
+                    pass
+                pass
+            # print(self.args.requires)
+            # print(self.args.excludes)
+            # exit()
+            self._in_columns.add_row(input_row)
+            if not self._keep_row(input_row):
+                # self.warn(f" - {','.join(input_row)}")
+                continue
+            # self.info(f" + {','.join(input_row)}")
+            # self.writer.writerow(input_row)
+            self.writer.writerow(self._get_output_row(input_row))
+            self._rows_out += 1
+            pass
+        pass
+
+    pass
+
+
+if __name__ == "__main__":
+    ct = Proc()
+    ct.run()
+    pass

@@ -9,14 +9,19 @@ from general.procs import ProcInfo
 from general.fileprogress import MultiFileProgress, FileProgressBar
 from typing import Any
 
+class ColInfoFinalizedException(Exception):
+    """Exception raised when an attempt was made to update a finalized ColInfo object."""
+    pass
 
 class ColInfo:
+    """An object used to track information about the values found in a column."""
 
-    _max_unique = 100
+    _max_unique = 5000
     _track_uniq = True
 
     @property
-    def track_unique(self) -> int:
+    def track_unique(self) -> bool:
+        """Whether or not we are tracking unique values for this column."""
         if self == ColInfo:
             return self._track_unique
         return type(self)._track_unique
@@ -32,6 +37,7 @@ class ColInfo:
 
     @property
     def max_unique(self) -> int:
+        """The maximum number of unique values we will track."""
         if self == ColInfo:
             return self._max_unique
         return type(self)._max_unique
@@ -46,6 +52,7 @@ class ColInfo:
         pass
 
     def __init__(self):
+        """Initialize this object."""
         self.n = 0
         self.nulls = 0
         self.missing = 0
@@ -53,24 +60,49 @@ class ColInfo:
         self._finalized = False
         pass
 
-    def _add2attr(self, val: float, attr: str) -> None:
+    def _add2attr(self, attr: str, val: float) -> None:
+        """Add val to the attribute 'attr'."""
         return setattr(self, attr, getattr(self, attr, 0) + val)
 
-    def _setif(self, is_min: bool, val: float, attr: str) -> None:
+    def _track_min(self, attr: str, val: float) -> 'ColInfo':
+        """Set min value for 'attr' if it is less than the current one."""
+        attr = f"{attr}_min"
         current = getattr(self, attr, None)
-        if is_min:
-            if current is None or val < current:
-                return setattr(self, attr, val)
-            return None
-        if current is None or val > current:
-            return setattr(self, attr, val)
-        return None
+        if current is None or val < current:
+            setattr(self, attr, val)
+            pass
+        return self
 
-    def _track_val(self, num: float, val: Any, attr: str) -> None:
+    def _track_max(self, attr: str, val: float) -> 'ColInfo':
+        """Set max value for 'attr' if it is more than the current one."""
+        attr = f"{attr}_max"
+        current = getattr(self, attr, None)
+        if current is None or val > current:
+            setattr(self, attr, val)
+            pass
+        return self
+
+    def _track_val(self, num: float, val: Any, attr: str) -> 'ColInfo':
+        """
+        Track information about a cell value.
+
+        Parameters
+        ----------
+        num: int / float
+            The numerica value. For integers and floats, it is the value
+            as an integer or float. For strings it is the length of the string.
+        val: Any
+            The value found in the cell for the column.
+        attr: {'str', 'int', 'float'}
+            The attribute name (and preface for the tracking attributes).
+
+        Returns
+        -------
+        self
+        """
         self._add2attr(attr + '_n', 1)
         self._add2attr(attr + '_sum', num)
-        self._setif(True, num, attr + '_min')
-        self._setif(False, num, attr + '_max')
+        self._track_min(attr, num)._track_max(attr, num)
         key = val
         if attr == 'int' or attr == 'float':
             self.sum += num
@@ -89,18 +121,34 @@ class ColInfo:
                 pass
             uniques = getattr(self, uattr)
             if len(uniques) > self.max_unique + 1:
-                return
+                return self
             if key not in uniques:
                 uniques[key] = 1
             else:
                 uniques[key] += 1
                 pass
             pass
-        return
+        return self
 
-    def add_cell(self, val: Any) -> None:
+    def track_cell_value(self, val: Any) -> 'ColInfo':
+        """
+        Track a cell value.
+
+        Parameters
+        ----------
+        val: Any
+            The value found in the cell for the column.
+
+        Returns
+        -------
+        self
+
+        Raises
+        ------
+        ColInfoFinalizedException
+        """
         if self._finalized:
-            raise Exception(f"Cannot add cell info after {type(self).__name__} has been finalized.")
+            raise ColInfoFinalizedException(f"Cannot add cell info after {type(self).__name__} has been finalized.")
         self.n += 1
         if '' == val or val is None:
             self.nulls += 1
@@ -120,6 +168,28 @@ class ColInfo:
         return self._track_val(num, val, attr)
 
     def finalize(self, group: 'ColInfoGroup', idx: int, orig_name: str, name: str) -> 'ColInfo':
+        """
+        Finalize this ColInfo object.
+
+        This will calculate summary information for the column values found in
+        the column and any attempt to add more volumn values to track (e.g.,
+        calling the :meth:<track_cell_value>) will raise an exception.
+
+        Parameters
+        ----------
+        group: ColInfoGroup
+            The ColInfoGroup to which this ColInfo belongs.
+        idx: int
+            The column index for this ColInfo object
+        orig_name: str
+            The original column name
+        name: str
+            The olumn name
+
+        Returns
+        -------
+        self
+        """
         self.idx = idx
         self.orig_name = orig_name
         self.name = name
@@ -154,7 +224,10 @@ class ColInfo:
 
 class ColInfoGroup:
 
+    """A collection of ColInfo objects."""
+
     def __init__(self, proc: 'Proc'):
+        """Initialize this object."""
         self.proc = proc
         self._row_length_counts = {}
         self.col_info = []
@@ -162,6 +235,7 @@ class ColInfoGroup:
         pass
 
     def add_row(self, row: list):
+        """Add a row to track."""
         self._row_count += 1
         row_len = len(row)
         if row_len > len(self.col_info):
@@ -170,11 +244,16 @@ class ColInfoGroup:
                 self.col_info.append(ColInfo())
                 pass
             pass
-        self._row_length_counts[row_len] += 1
+        if row_len in self._row_length_counts:
+            self._row_length_counts[row_len] += 1
+        else:
+            self._row_length_counts[row_len] = 1
+            pass
         pass
 
     @property
     def num_rows(self) -> int:
+        """The current number of rows"""
         return self._row_count
 
     pass
@@ -183,7 +262,8 @@ class ColInfoGroup:
 class Proc(ProcInfo):
     """Search, cut, and manipulate a CSV file."""
 
-    def help_evals(self):
+    def help_evals(self) -> 'Proc':
+        """Print information about the evals available."""
         t1 = unitable.UniTable()
         t1.set_max_width(80)
         t1.set_style('very_light')
@@ -269,7 +349,8 @@ Valid Operators:
 Valid Functions:
 {t2.draw()}
 """
-        return print(text)
+        print(text)
+        return self
 
     def __init__(self):
         """Init this object."""
@@ -280,6 +361,7 @@ Valid Functions:
         )
         parser.add_argument('files', nargs='*', metavar='file', help="Input CSV. Use '-' for STDIN.")  # noqa: E501
         parser.add_argument('-o', '--output-file', default=None, dest='output_file', metavar='file', help="Input CSV. Use '-' for STDOUT.")  # noqa: E501
+        parser.add_argument('-n', '--numeric', default=False, action='store_true', dest='force_numeric', help="Try to interpret values as numbers.")  # noqa: E501
         parser.add_argument('-d', '--debug', default=False, action='store_true', dest='debug_on', help="Turn debugging on.")  # noqa: E501
         parser.add_argument('-p', '--progress', default=False, action='store_true', dest='progress', help="Show progress bar.")  # noqa: E501
         parser.add_argument('-z', '--zero-based', default=False, action='store_true', dest='zero_based', help="Use zero-based indexing (first column is 0) in stead of 1-based (first column is 1).")  # noqa: E501
@@ -346,7 +428,23 @@ Valid Functions:
         self.req_all = True if self.args.require_type == 'AND' else False
         pass
 
-    def _str2num(self, val):
+    def _str2num(self, val: Any) -> Any:
+        """
+        Try to convert a string to a number.
+
+        Parameters
+        ----------
+        val: Any
+            The value found in the cell for the column.
+
+        Returns
+        -------
+        integer or float if conversion was possible, the original value otherwise.
+
+        Raises
+        ------
+        ColInfoFinalizedException
+        """
         try:
             return int(val)
         except ValueError:
@@ -358,6 +456,27 @@ Valid Functions:
         return val
 
     def _get_col_idx(self, colspec: str, show_errors: bool = False, msg: str = '') -> int:
+        """
+        Get the column index from 'colspec' base on zero-based or one-based indexing prefernce.
+
+        If 'colspec' in a header name, the index associated with the header is returned. If
+        not, try and convert 'colspec' into an integer, and then return the correct zero-based
+        index for python's internal usage.
+
+        Parameters
+        ----------
+        colspec: str
+            The thing to attempt to interpret as a column header or index.
+        show_errors: bool
+            If true, show any errors encountered.
+        msg: str
+            The message to add at the end of any shown errors.
+
+        Returns
+        -------
+        integer - the zero-based index of the column.
+
+        """
         if colspec in self.h2i:
             return self.h2i[colspec]
         try:
@@ -369,39 +488,69 @@ Valid Functions:
             pass
         return None
 
-    _col = _get_col_idx
+    def _append_col_idxs(self, col_idxs: list[int], colspec: str) -> 'Proc':
+        """
+        Append a column index to a list of column indexes.
 
-    def _append_col_idxs(self, col_idxs: list, colspec: str) -> None:
+        Parameters
+        ----------
+        col_idxs: list[int]
+            A list of zero-based column indexes
+        colspec: str
+            The column header or index (zero or one based depending on settings)
+
+        Returns
+        -------
+        self
+
+        Raises
+        ------
+        ValueError
+        """
         if colspec in self.h2i:
-            return col_idxs.append(self.h2i[colspec])
+            col_idxs.append(self.h2i[colspec])
+            # print(f"[0] self.h2i[{colspec}]=='{self.h2i[colspec]}'")
+            return self
         try:
             idx = int(colspec) if self.args.zero_based else int(colspec) - 1
-            return col_idxs.append(idx)
+            # print(f"[0] idx=='{idx}'")
+            col_idxs.append(idx)
+            return self
         except ValueError:
             pass
         if ',' in colspec:
             for colspec in colspec.split(','):
                 self._append_col_idxs(col_idxs, colspec)
                 pass
-            return
+            return self
         if '-' in colspec:
+            if '-' == colspec:
+                raise ValueError("'-' is not a valid column specification.")
             first, second = colspec.split('-', 1)
             if '-' in second:
-                return self.error(f"Unable to understand column specification '{colspec}'.")
+                raise ValueError(f"Unable to understand column specification '{colspec}'.")
             first = self._get_col_idx(first, True, f" From '{colspec}'")
-            second = self._get_col_idx(second, True, f" From '{colspec}'")
-            if first is None or second is None:
-                return None
+            if colspec.endswith('-'):
+                # print(f"[1] first='{first}', second='{second}'")
+                col_idxs.append(first)
+                col_idxs.append(None)
+                return self
+            else:
+                second = self._get_col_idx(second, True, f" From '{colspec}'")
+                pass
+            # print(f"[2] first='{first}', second='{second}'")
             incr = 1 if first < second else -1
             col_idxs += list(range(first, second + incr, incr))
             return None
-        return self.error(f"Unable to understand column specification '{colspec}'.")
+        # print("Doh!")
+        self.error(f"Unable to understand column specification '{colspec}'.")
+        return self
 
     def get_output_col_idxs(self) -> 'Proc':
         if not self.args.output_columns:
             self._output_cols = None
             self._max_output_col = None
-            self.info("Outputting all columns.")
+            self.debug("Outputting all columns.")
             return self
         col_idxs = []
         for colspec in self.args.output_columns:
@@ -410,7 +559,7 @@ Valid Functions:
         self._output_cols = col_idxs
         self._max_output_col = max(col_idxs)
         self.exit_errors()
-        self.info(f"output_columns={[x + (0 if self.args.zero_based else 1) for x in col_idxs]}")
+        self.debug(f"output_columns={[x + (0 if self.args.zero_based else 1) for x in col_idxs]}")
         return self
 
     @property
@@ -418,7 +567,7 @@ Valid Functions:
         return self._header_row
 
     def set_header_row(self, row) -> None:
-        # self.info(f"set_header_row({row})")
+        # self.debug(f"set_header_row({row})")
         if self._header_row is not None:
             raise ValueError("Cannot call set_header_row more than once.")
         self.h2i, self._header_row = {}, row
@@ -477,6 +626,19 @@ Valid Functions:
         return None
 
     def _int(self, val: Any) -> Any:
+        """
+        Attempt to coerce the cell value into an integer value.
+
+        Parameters
+        ----------
+        val: string
+            The string value to coerce
+
+        Returns
+        -------
+        int
+            The integer value or None if it could not be coerced.
+        """
         try:
             return int(float(val))
         except ValueError:
@@ -496,7 +658,7 @@ Valid Functions:
             'col': {
                 'ex': 'col(<thing>)',
                 'desc': 'Force interpreting <thing> as a column index or column header.',
-                'func': self._col
+                'func': self._get_col_idx
             },
             'ceil': {
                 'ex': 'ceil(<thing>)',
@@ -541,23 +703,43 @@ Valid Functions:
         self._re_cache = []
         return
 
-    def _get_col_getter(self, spec: str, is_numeric: bool = False):
+    def _get_col_getter(self, spec: str, is_numeric: bool = False) -> str:
+        """
+        Return a string that when evaluated returns the value of the column
+        specified by the 'spec' h2i (header to index) key
+
+        Parameters
+        ----------
+        spec: string
+            A string key used to look up the column index in the h2i
+            (header to index) dictionary.
+        is_numeric: bool
+            If set true, will try to coerce the value in the column
+            into a float.
+
+        Returns
+        -------
+        str
+            A string that when evaluated will provide the value found in
+            the column cell in the appropriate type.
+        """
+
         parts = (
             f"self._float(row[{self.h2i[spec]}])"
             if is_numeric else
             f"row[{self.h2i[spec]}]"
         )
-        # self.info(f"_get_col_getter('{spec}', {is_numeric}) returning: '{parts}'")
+        # self.debug(f"_get_col_getter('{spec}', {is_numeric}) returning: '{parts}'")
         return parts
 
     def _get_function_getter(self, spec: str, is_numeric: bool = False):
-        # self.info(f"_get_function_getter('{spec}', {is_numeric})")
+        # self.debug(f"_get_function_getter('{spec}', {is_numeric})")
         if self._nested_parens_re.search(spec):
             self.err(f"nested functions such as those in '{spec}' are not currently supported.")
             return None
         parts = []
         for substr in self._function_split_re.split(spec):
-            # self.info(f"_get_function_getter('{spec}', {is_numeric}) working on '{substr}'")
+            # self.debug(f"_get_function_getter('{spec}', {is_numeric}) working on '{substr}'")
             if self._function_re.search(substr):
                 funcname, value = self._function_re.findall(substr)[0]
                 if funcname == 'concat':
@@ -583,20 +765,22 @@ Valid Functions:
                 pass
             pass
         parts = "(" + " ".join(parts) + ")"
-        # self.info(f"_get_function_getter('{spec}', {is_numeric}) returning: '{parts}'")
+        # self.debug(f"_get_function_getter('{spec}', {is_numeric}) returning: '{parts}'")
         return parts
 
     def _get_value_getter(self, spec: str, is_numeric: bool = False):
-        # self.info(f"_get_value_getter('{spec}', {is_numeric})")
-        # self.info(f"self.h2i={self.h2i}")
+        # print(f"_get_value_getter('{spec}', {is_numeric})")
+        # exit
+        # self.debug(f"_get_value_getter('{spec}', {is_numeric})")
+        # self.debug(f"self.h2i={self.h2i}")
         if spec in self.h2i:
             return self._get_col_getter(spec, is_numeric)
         if self._function_re.search(spec):
             return self._get_function_getter(spec, is_numeric)
         parts = []
-        if self._maths_split_re.search(spec):
+        if not spec.startswith('-') and self._maths_split_re.search(spec):
             for x in self._maths_split_re.split(spec):
-                # self.info(f"_get_value_getter('{spec}', {is_numeric}) working on '{x}'")
+                # self.debug(f"_get_value_getter('{spec}', {is_numeric}) working on '{x}'")
                 if x in self._maths_opers:
                     parts.append(self._maths_opers[x])
                 else:
@@ -610,7 +794,7 @@ Valid Functions:
         else:
             parts = spec if self._is_numeric(spec) else f"'{spec.encode('unicode_escape').decode('utf-8')}'"
             pass
-        # self.info(f"_get_value_getter('{spec}', {is_numeric}) returning: '{parts}'")
+        # self.debug(f"_get_value_getter('{spec}', {is_numeric}) returning: '{parts}'")
         return parts
 
     def _get_re_func(self, spec, first, second, negate: bool = False):
@@ -620,7 +804,7 @@ Valid Functions:
             idx = len(self._re_cache)
             self._re_cache.append(re.compile(second))
             first = self._get_value_getter(first, False)
-            # self.info(f"re.compile('{second}')")
+            # self.debug(f"re.compile('{second}')")
             return f"{ret_true} if self._re_cache[{idx}].search({first}) else {ret_false}"
             # return (
             #     f"print(f'{{self._re_cache[{idx}].pattern}} "
@@ -652,7 +836,8 @@ Valid Functions:
         if oper == '~!':
             return self._get_re_func(first, second, True)
         if self._function_re.findall(first) + self._function_re.findall(second):
-            self.error(f"'{spec}' uses functions which are not implemented yet.")
+            print(self._function_re.findall(first) + self._function_re.findall(second))
+            self.error(f"'{spec}' uses functions which are not implemented yet ('{first}', '{oper}', '{second}').")
             return None
         if oper in self._maths_opers:
             oper = self._maths_opers[oper]
@@ -683,7 +868,7 @@ Valid Functions:
             self.error(f"{arg} '{spec}' failed to compile ({err}). There may be additional errors above.")
             self.error(f"Offending code:\n{func_def}")
             raise err
-        # self.info(f"Create:\n{func_def}")
+        # self.debug(f"Create:\n{func_def}")
         pass
         func = eval(func_name)
         self._built_functions.append(func)
@@ -716,12 +901,12 @@ Valid Functions:
             return False
         if self.req_all:
             for req in self.args.requires:
-                # self.info(f"Checking {(req['code'])}")
+                # self.debug(f"Checking {(req['code'])}")
                 if not req['func'](self, row):
                     # self.warn("Failed.")
                     return False
                 else:
-                    # self.info("Succeeded.")
+                    # self.debug("Succeeded.")
                     pass
                 pass
             pass
@@ -764,18 +949,20 @@ Valid Functions:
             self.fatal(f"{ProcInfo.MAIN_BASENAME}: Subbornly refusing to do nothing.")
         self._in_columns = ColInfoGroup(self)
         self._rows_in, self._rows_out = 0, 0
+        if self.args.header_file:
+            self.set_header_row(None)
+            self.compile_requirements()
+            self.writer.writerow(self._get_output_row(self._header_row))
+        elif self.args.header_in:
+            self.set_header_row(next(self.reader))
+            self.compile_requirements()
+            self.writer.writerow(self._get_output_row(self._header_row))
+            pass
         for input_row in self.reader:
             self._rows_in += 1
-            if self._rows_in == 1:
-                if self.args.header_in:
-                    self.set_header_row(input_row)
-                    self.compile_requirements()
-                    self.writer.writerow(self._get_output_row(input_row))
-                    continue
-                else:
-                    self.set_header_row([f"col_{i+1}" for i in range(len(input_row))])
-                    self.compile_requirements()
-                    pass
+            if self._rows_in == 1 and self._header_row is None:
+                self.set_header_row([f"col_{i+1}" for i in range(len(input_row))])
+                self.compile_requirements()
                 pass
             # print(self.args.requires)
             # print(self.args.excludes)
@@ -784,9 +971,13 @@ Valid Functions:
             if not self._keep_row(input_row):
                 # self.warn(f" - {','.join(input_row)}")
                 continue
-            # self.info(f" + {','.join(input_row)}")
+            # self.debug(f" + {','.join(input_row)}")
             # self.writer.writerow(input_row)
-            self.writer.writerow(self._get_output_row(input_row))
+            try:
+                self.writer.writerow(self._get_output_row(input_row))
+            except BrokenPipeError:
+                exit()
+                pass
             self._rows_out += 1
             pass
         pass

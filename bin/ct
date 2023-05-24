@@ -9,9 +9,11 @@ from general.procs import ProcInfo
 from general.fileprogress import MultiFileProgress, FileProgressBar
 from typing import Any
 
+
 class ColInfoFinalizedException(Exception):
     """Exception raised when an attempt was made to update a finalized ColInfo object."""
     pass
+
 
 class ColInfo:
     """An object used to track information about the values found in a column."""
@@ -836,7 +838,7 @@ Valid Functions:
         if oper == '~!':
             return self._get_re_func(first, second, True)
         if self._function_re.findall(first) + self._function_re.findall(second):
-            print(self._function_re.findall(first) + self._function_re.findall(second))
+            # DEBUG: print(self._function_re.findall(first) + self._function_re.findall(second))
             self.error(f"'{spec}' uses functions which are not implemented yet ('{first}', '{oper}', '{second}').")
             return None
         if oper in self._maths_opers:

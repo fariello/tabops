@@ -381,10 +381,10 @@ Valid Functions:
         parser.add_argument('-sor', '--skip-ouptut-rows', default=0, dest='skip_output_rows', type=int, metavar='num', help="Skip these number of ouptut rows.")  # noqa: E501
         ProcInfo.set_argparse_parser(parser)
         tog = ProcInfo.toggler
-        tog(['log'], "Log information to a log file.", False, 'do_log')  # noqa: E501
+        tog(['-log'], "Log information to a log file.", False, 'do_log')  # noqa: E501
         tog(['kei', '-keep-empty-input'], "Keep empty rows read from input.", True, 'keep_empty_in')  # noqa: E501
         tog(['keo', '-keep-empty-output'], "Keep empty rows in output.", True, 'keep_empty_out')  # noqa: E501
-        tog(['header'], "Input CSV has a header row.", True, 'header_in')  # noqa: E501
+        tog(['-header', 'H'], "Input CSV has a header row.", True, 'header_in')  # noqa: E501
         args = parser.parse_args()
         args.verbosity = 1 + args.verbosity - args.quiet
         super().__init__(args, log=args.do_log, stderr=True)

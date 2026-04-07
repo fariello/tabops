@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-import unitable
+import vistab
 import argparse
 import csv
 import sys
@@ -46,7 +46,7 @@ if __name__ == "__main__":
     parser.add_argument('--csv-delimiter', '-d', default=",", dest='delimiter', type=str, help="Delimiter to use when using split.")  # noqa: E501
     parser.add_argument('--csv-quotechar', '-Q', default=None, dest='csv_quotechar', type=str, help="The csv module quotechar.")  # noqa: E501
     parser.add_argument('--headers', '-H', default=None, dest='headers', type=str, help="Comma-separated list of headers.")  # noqa: E501
-    parser.add_argument('--col-format', '-f', default=None, dest='column_formats', type=str, help="String containing the unitable.UniTable column formats.")  # noqa: E501
+    parser.add_argument('--col-format', '-f', default=None, dest='column_formats', type=str, help="String containing the vistab.Vistab column formats.")  # noqa: E501
     parser.add_argument('--use-split', '-us', default=False, dest='use_split', action='store_true', help="Split input lines on whitespace by using the the python split() method on each line in stead of a csv.reader.")  # noqa: E501
     parser.add_argument('--halign', '-ha', default=None, dest='halign', type=str, help="Provide a string representing the horizontal alignment for the columns. Values: l = left, c = center, r = right. Example for a table with 4 columns: 'lrrc'. Must have the same number of columns as the table.")  # noqa: E501
     parser.add_argument('--valign', '-va', default=None, dest='valign', type=str, help="Provide a string representing the horizontal alignment for the columns. Values: t = top, m = middle, b = bottom. Example for a table with 4 columns: 'tmtb'. Must have the same number of columns as the table.")  # noqa: E501
@@ -56,7 +56,7 @@ if __name__ == "__main__":
     args.files = args.file
 
     if args.show_styles:
-        unitable.show_styles()
+        vistab.print_styles_list()
         sys.exit(0)
         pass
 
@@ -156,7 +156,7 @@ if __name__ == "__main__":
         table_data = [headers] + table_data
         pass
 
-    tb = unitable.UniTable()
+    tb = vistab.Vistab()
     tb.set_padding(args.padding)
     tb.set_style(args.style)
     tb.set_max_width(args.max_width)

@@ -2,7 +2,7 @@
 import sys
 import csv
 import argparse
-import unitable
+import vistab
 
 type_idxs = dict([(kind, i) for i, kind in enumerate("row,null,int,float,str,missing".split(","))])
 row_num = 0
@@ -120,8 +120,8 @@ if __name__ == "__main__":
         print(f"All {num_rows:,d} rows had {num_cols:,d} columns")
     else:
         print(f"Rows had {len(row_num_cols_info):,d} different numbers of columns:")
-        table = unitable.UniTable(max_width=0)
-        table.set_style('very_light').add_row(['Num Cols', 'Row Count'])
+        table = vistab.Vistab(max_width=0)
+        table.set_style("light").add_row(['Num Cols', 'Row Count'])
         table.set_cols_align("rr").set_cols_dtype("tt")
         for num_cols in sorted(row_num_cols_info.keys()):
             num_rows = f"{row_num_cols_info[num_cols]:,d}"
@@ -161,8 +161,8 @@ if __name__ == "__main__":
         df.insert(i * 2, f"{''.join([x[:3] for x in prev_col.split()])}%", [float(f"{x:0.1f}") for x in df[prev_col] * 100 / df['Num Cells']])
         pass
     # print(df.values.tolist())
-    table = unitable.UniTable(max_width=0)
-    table.set_style('very_light').add_row(df.columns.tolist())
+    table = vistab.Vistab(max_width=0)
+    table.set_style("light").add_row(df.columns.tolist())
     table.set_cols_align("r" * len(df.columns)).set_cols_dtype("t" * len(df.columns))
     for row in df.values.tolist():
         table.add_row(row)

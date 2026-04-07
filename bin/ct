@@ -2,7 +2,7 @@
 import sys
 import csv
 import argparse
-import unitable
+import vistab
 import re
 import math
 from general.procs import ProcInfo
@@ -266,7 +266,7 @@ class Proc(ProcInfo):
 
     def help_evals(self) -> 'Proc':
         """Print information about the evals available."""
-        t1 = unitable.UniTable()
+        t1 = vistab.Vistab()
         t1.set_max_width(80)
         t1.set_style('very_light')
         t1.set_cols_align("clll")
@@ -284,7 +284,7 @@ class Proc(ProcInfo):
         t1.add_row(["$=", "ends with", "No", "Yes. 'abcdefg' starts with 'abc' but not 'def'"])
         t1.add_row(["abs(val)", "absolute value or val.", "Yes", "No"])
 
-        t2 = unitable.UniTable()
+        t2 = vistab.Vistab()
         t2.set_max_width(80)
         t2.set_style('very_light')
         t2.set_cols_align("ll")
